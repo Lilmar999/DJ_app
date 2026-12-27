@@ -8,7 +8,7 @@
 
 **自动转换并导入网易云 NCM 新歌，修复 BPM 与 BeatGrid，实时推荐下一首，并一键导出 U 盘曲库。**
 
-[![Version](https://img.shields.io/badge/version-V1.0-blue.svg)](https://github.com/pmjlzy/DJ_app/releases)
+[![Version](https://img.shields.io/badge/version-V1.0-blue.svg)](https://github.com/Lilmar999/DJ_app/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%7C%20Apple%20Silicon-lightgrey.svg)](#系统要求)
 [![Built with](https://img.shields.io/badge/built%20with-Objective--C%20%2B%20Python-orange.svg)](#技术栈)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](CrateFlow/LICENSE)
@@ -97,7 +97,7 @@
 
 ### 下载
 
-从 [Releases](https://github.com/pmjlzy/DJ_app/releases) 页面下载 `CrateFlow-<版本>-arm64.dmg`，打开后将 `CrateFlow.app` 拖入 `/Applications`。
+从 [Releases](https://github.com/Lilmar999/DJ_app/releases) 页面下载 `CrateFlow-<版本>-arm64.dmg`，打开后将 `CrateFlow.app` 拖入 `/Applications`。
 
 > **说明**：未签名/未公证的预览包首次打开可能被 Gatekeeper 拦截，请在 Finder 中右键选择「打开」，或前往「系统设置 → 隐私与安全性」允许打开。签名状态以 Release 页面说明为准。
 
@@ -224,6 +224,6 @@ python3 -m unittest discover -s tests -p "test_*.py"
 
 ## License
 
-[MIT](CrateFlow/LICENSE) © pmjlzy
+[MIT](CrateFlow/LICENSE) © Lilmar999
 
 第三方项目与模型许可证见 [THIRD_PARTY_NOTICES.md](CrateFlow/THIRD_PARTY_NOTICES.md)。
