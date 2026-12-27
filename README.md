@@ -8,7 +8,7 @@
 
 **自动转换并导入网易云 NCM 新歌，修复 BPM 与 BeatGrid，实时推荐下一首，并一键导出 U 盘曲库。**
 
-[![Version](https://img.shields.io/badge/version-V1.1-blue.svg)](https://github.com/Lilmar999/DJ_app/releases)
+[![Version](https://img.shields.io/badge/version-V1.1.1-blue.svg)](https://github.com/Lilmar999/DJ_app/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%7C%20Apple%20Silicon-lightgrey.svg)](#系统要求)
 [![Built with](https://img.shields.io/badge/built%20with-Objective--C%20%2B%20Python-orange.svg)](#技术栈)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](CrateFlow/LICENSE)
@@ -29,7 +29,7 @@
 - **新歌全自动流水线** — 监听网易云下载目录 → 转换 NCM/MP3/FLAC → 导入 Serato → 分析 → BPM 修正 → 变速 BeatGrid 校准；新歌保留在「新歌存放」Crate
 - **下一首推荐** — 结合 BPM ±5、Camelot 调性、Essentia 能量/情绪/风格与 embedding 相似度，支持「BPM 递增」「同 BPM 平替」「新歌」三种模式
 - **变速歌曲修复** — 识别动态变速曲目，用神经节拍模型与 1ms 瞬态校准写入 Serato 动态 BeatGrid，恒定 BPM 自动跳过
-- **演出记录与反馈学习** — 自动记录本次演出的曲目、接歌与能量变化；对推荐结果点赞/点踩后会调整后续排序
+- **演出历史与反馈学习** — 自动记录每场演出的曲目、接歌与能量变化，点击「最近演出」可回看每一场的曲目顺序、接歌细节与能量/BPM 走势；对推荐结果点赞/点踩后会调整后续排序
 - **U 盘曲库导出** — 增量导出歌曲、Crate 与 Serato 数据库，导出前检查空间，导出后自动校验
 
 ## 功能特性
@@ -43,7 +43,7 @@
 | 下一首推荐 | 同 BPM 平替 / BPM 递增 / 新歌三种模式，双击装入对侧 Deck | 自动 |
 | 能量分析与校准 | Essentia 音频模型评估能量、情绪、可舞性与风格，可按耳感校准 | 后台进行 |
 | 新歌发现 | 根据当前歌曲在网易云搜索相似歌曲并下载 | **默认关闭** |
-| 演出记录 | 记录本次演出的曲目、接歌次数、BPM 与能量变化 | 手动开始 |
+| 演出历史 | 逐场回看每一场演出的曲目顺序、接歌细节与能量/BPM 走势 | 手动开始 |
 | 演出档案 | 导出/导入演出记录、推荐学习、反馈与能量校准，换电脑可迁移 | 手动 |
 | 演出前体检 | 检查缺失文件、缺少 BPM、低 BPM、能量覆盖、BeatGrid 质检与待整理新歌 | 手动 |
 | U 盘曲库导出 | 写入 `Tracks`、`_Serato_/Subcrates` 与 `database V2` 并校验 | 手动 |
@@ -77,10 +77,11 @@
 - 分析结果持久化缓存，演出前重启应用即可直接复用，不会把模型常驻内存
 - 在「我的」里可把当前选中唱盘的歌曲标为低能 / 中能 / 高能，样本足够后启用个性化校准
 
-### 演出记录
+### 演出历史
 
 - 开始本次演出后自动记录曲目、接歌次数、BPM 与能量变化
-- 结束后可在「最近演出」中查看详情，反馈会用于后续推荐排序
+- 结束后点击「最近演出」右侧的信息按钮打开「演出历史」窗口：左侧按时间列出全部场次，右侧展示能量与 BPM 走势、曲目顺序，以及每次接歌的 BPM、能量和风格变化
+- 对推荐结果的反馈会用于后续排序
 
 ### 演出档案（换电脑迁移）
 

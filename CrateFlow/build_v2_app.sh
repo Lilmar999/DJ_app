@@ -26,6 +26,7 @@ clang -arch arm64 -fobjc-arc -fmodules -mmacosx-version-min=13.0 \
     -framework Vision \
     -framework ImageIO \
     -framework UniformTypeIdentifiers \
+    -framework WebKit \
     -DNCM_APP_VERSION=\"${APP_VERSION}\" \
     -DCRATEFLOW_RELEASE_BUILD=${CRATEFLOW_RELEASE_BUILD:-0} \
     -o "$MACOS/DJ_LilmarAudioV2" \

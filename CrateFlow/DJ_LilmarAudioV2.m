@@ -3,6 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebKit/WebKit.h>
 #import <math.h>
 #import <signal.h>
 #import <string.h>
@@ -3053,6 +3054,73 @@ static NSView *VerticalFlexibleSpacer(void) {
 
 @end
 
+@interface CrateFlowSessionHistoryWindowController : NSWindowController <NSWindowDelegate>
+@property(nonatomic, strong) WKWebView *webView;
+@property(nonatomic, weak) NSWindow *hostWindow;
+@property(nonatomic, strong) NSRunningApplication *previousApplication;
+- (void)showHistoryAtPath:(NSString *)htmlPath;
+@end
+
+@implementation CrateFlowSessionHistoryWindowController
+
+- (instancetype)init {
+    NSRect frame = NSMakeRect(0, 0, 1040, 720);
+    NSWindow *window = [[NSWindow alloc]
+        initWithContentRect:frame
+                  styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                             | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    window.title = @"演出历史";
+    window.releasedWhenClosed = NO;
+    window.delegate = self;
+    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    window.level = NSFloatingWindowLevel;
+    window.minSize = NSMakeSize(820, 540);
+    window.backgroundColor = [NSColor colorWithSRGBRed:0.039 green:0.055 blue:0.086 alpha:1.0];
+    window.titlebarAppearsTransparent = YES;
+    window.movableByWindowBackground = YES;
+    self = [super initWithWindow:window];
+    if (!self) {
+        return nil;
+    }
+    WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
+    configuration.suppressesIncrementalRendering = NO;
+    self.webView = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
+    self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.webView.underPageBackgroundColor = window.backgroundColor;
+    self.webView.allowsBackForwardNavigationGestures = NO;
+    [window.contentView addSubview:self.webView];
+    [window center];
+    return self;
+}
+
+- (void)showHistoryAtPath:(NSString *)htmlPath {
+    NSRunningApplication *frontmost = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (frontmost && ![frontmost.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+        self.previousApplication = frontmost;
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:htmlPath];
+    NSURL *accessRoot = [fileURL URLByDeletingLastPathComponent];
+    [self.webView loadFileURL:fileURL allowingReadAccessToURL:accessRoot];
+    [self.window center];
+    [self showWindow:nil];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    NSRunningApplication *previous = self.previousApplication;
+    self.previousApplication = nil;
+    if (previous && !previous.terminated) {
+        [previous activateWithOptions:0];
+    } else if (self.hostWindow.isVisible) {
+        [self.hostWindow orderFrontRegardless];
+    }
+}
+
+@end
+
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, strong) FloatingPanelWindow *window;
 @property(nonatomic, strong) NSView *rootView;
@@ -3230,6 +3298,7 @@ static NSView *VerticalFlexibleSpacer(void) {
 @property(nonatomic, assign) BOOL didPromptForPermissions;
 @property(nonatomic, strong) CrateFlowSettingsWindowController *settingsWindowController;
 @property(nonatomic, strong) CrateFlowHelpWindowController *helpWindowController;
+@property(nonatomic, strong) CrateFlowSessionHistoryWindowController *sessionHistoryWindowController;
 @property(nonatomic, strong) CrateFlowPermissionsWindowController *permissionsWindowController;
 @property(nonatomic, assign) BOOL configuredServicesStarted;
 - (void)scrollContentToTop;
@@ -5133,7 +5202,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     self.sessionDetailsButton = [self iconButtonWithSymbol:@"info.circle"
                                                     target:self
                                                     action:@selector(showLastSessionDetails:)
-                                                   tooltip:@"查看最近演出详情"];
+                                                   tooltip:@"查看演出历史（全部场次）"];
     self.sessionDetailsButton.enabled = NO;
     self.sessionExportButton = [self iconButtonWithSymbol:@"square.and.arrow.up"
                                                    target:self
@@ -5483,18 +5552,19 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSPipe *pipe = [NSPipe pipe];
     task.standardOutput = pipe;
     task.standardError = pipe;
+    NSData *data = nil;
     @try {
         NSError *launchError = nil;
         if (![task launchAndReturnError:&launchError]) {
             if (error) *error = launchError.localizedDescription ?: @"Python 进程启动失败";
             return -1;
         }
+        data = [[pipe fileHandleForReading] readDataToEndOfFile];
         [task waitUntilExit];
     } @catch (NSException *exception) {
         if (error) *error = exception.reason ?: @"Python 进程启动失败";
         return -1;
     }
-    NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
     if (output) *output = text;
     if (task.terminationStatus != 0 && error) {
@@ -8582,9 +8652,16 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSDictionary *summary = [djSet[@"last_session_summary"] isKindOfClass:[NSDictionary class]]
         ? djSet[@"last_session_summary"] : @{};
     NSInteger played = [summary[@"played_count"] integerValue];
+    NSInteger learned = [djSet[@"learned_sessions"] integerValue];
     if (played <= 0) {
-        self.sessionSummaryLabel.stringValue = @"尚未完成演出";
-        self.sessionDetailsButton.enabled = NO;
+        if (learned > 0) {
+            self.sessionSummaryLabel.stringValue = [NSString stringWithFormat:
+                @"已完成 %ld 场演出 · 点击右侧按钮查看演出历史", (long)learned];
+            self.sessionDetailsButton.enabled = YES;
+        } else {
+            self.sessionSummaryLabel.stringValue = @"尚未完成演出";
+            self.sessionDetailsButton.enabled = NO;
+        }
         return;
     }
     double fromBPM = [summary[@"bpm_start"] doubleValue];
@@ -8609,70 +8686,32 @@ static NSView *VerticalFlexibleSpacer(void) {
     dispatch_async(self.workerQueue, ^{
         AppDelegate *strongSelf = weakSelf;
         if (!strongSelf) return;
+        NSString *htmlPath = ProjectPath(@"state/session_history.html");
+        [[NSFileManager defaultManager] createDirectoryAtPath:[htmlPath stringByDeletingLastPathComponent]
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
         NSString *output = nil;
         NSString *error = nil;
-        NSInteger code = [strongSelf runPythonScript:ProjectPath(@"dj_session.py")
-                                           arguments:@[@"status"]
+        NSInteger code = [strongSelf runPythonScript:ProjectPath(@"session_history.py")
+                                           arguments:@[@"--html-out", htmlPath]
                                               output:&output
                                                error:&error];
-        NSDictionary *payload = [strongSelf dictionaryFromOutput:output];
+        NSDictionary *payload = code == 0 ? [strongSelf dictionaryFromOutput:output] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             AppDelegate *mainSelf = weakSelf;
             if (!mainSelf) return;
-            if (code != 0) {
-                [mainSelf showToast:@"无法读取演出记录"];
+            if (code != 0 || ![payload[@"ok"] boolValue]
+                || ![[NSFileManager defaultManager] fileExistsAtPath:htmlPath]) {
+                [mainSelf showToast:@"无法读取演出历史"];
                 return;
             }
-            NSDictionary *summary = [payload[@"last_session_summary"] isKindOfClass:[NSDictionary class]]
-                ? payload[@"last_session_summary"] : @{};
-            NSArray *tracks = [payload[@"last_session_tracks"] isKindOfClass:[NSArray class]]
-                ? payload[@"last_session_tracks"] : @[];
-            NSMutableArray<NSString *> *lines = [NSMutableArray array];
-            if (summary.count > 0) {
-                NSInteger seconds = [summary[@"duration_seconds"] integerValue];
-                NSInteger hours = seconds / 3600;
-                NSInteger minutes = (seconds % 3600) / 60;
-                NSInteger remainSeconds = seconds % 60;
-                NSString *durationText = hours > 0
-                    ? [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)hours, (long)minutes]
-                    : [NSString stringWithFormat:@"%ld 分 %ld 秒", (long)minutes, (long)remainSeconds];
-                [lines addObject:[NSString stringWithFormat:
-                    @"共 %ld 首 · %ld 次接歌 · 时长 %@",
-                    (long)[summary[@"played_count"] integerValue],
-                    (long)[summary[@"transition_count"] integerValue],
-                    durationText]];
-                double startBPM = [summary[@"bpm_start"] doubleValue];
-                double endBPM = [summary[@"bpm_end"] doubleValue];
-                if (startBPM > 0.0 || endBPM > 0.0) {
-                    [lines addObject:[NSString stringWithFormat:
-                        @"BPM %.1f→%.1f · 能量 %.0f→%.0f",
-                        startBPM, endBPM,
-                        [summary[@"energy_start"] doubleValue] * 100.0,
-                        [summary[@"energy_end"] doubleValue] * 100.0]];
-                } else {
-                    [lines addObject:@"历史场次没有保存 BPM 与能量明细"];
-                }
+            if (!mainSelf.sessionHistoryWindowController) {
+                mainSelf.sessionHistoryWindowController =
+                    [[CrateFlowSessionHistoryWindowController alloc] init];
             }
-            for (NSDictionary *track in tracks) {
-                if (![track isKindOfClass:[NSDictionary class]]) continue;
-                double bpm = [track[@"bpm"] doubleValue];
-                if (bpm > 0.0) {
-                    [lines addObject:[NSString stringWithFormat:
-                        @"%@ - %@  (%.0f BPM)",
-                        track[@"title"] ?: @"未知曲目",
-                        track[@"artist"] ?: @"",
-                        bpm]];
-                } else {
-                    [lines addObject:[NSString stringWithFormat:
-                        @"%@ - %@",
-                        track[@"title"] ?: @"未知曲目",
-                        track[@"artist"] ?: @""]];
-                }
-            }
-            [mainSelf showScrollableDetailsWithTitle:@"最近演出详情"
-                                                text:lines.count > 0
-                                                    ? [lines componentsJoinedByString:@"\n"]
-                                                    : @"暂无演出记录"];
+            mainSelf.sessionHistoryWindowController.hostWindow = mainSelf.window;
+            [mainSelf.sessionHistoryWindowController showHistoryAtPath:htmlPath];
         });
     });
 }
@@ -9204,7 +9243,8 @@ static NSView *VerticalFlexibleSpacer(void) {
         @"分析结果会持久化；进入演出前重启应用即可直接复用缓存，不会加载 Essentia 模型内存。"
         @"在“我的”里可把当前选中唱盘的歌曲标为低能、中能或高能；至少标满 50 首且低、中、高三档都有样本后才会启用校准。\n\n"
         @"演出记录\n"
-        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束后可在“最近演出”中查看详情。"
+        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束后点击“最近演出”右侧按钮可打开“演出历史”窗口，"
+        @"逐场查看曲目顺序、每首歌的 BPM/能量/风格，以及每次接歌的 BPM、能量与风格变化。"
         @"换电脑时点击“最近演出”旁的导出按钮保存演出档案，在新电脑上导入即可迁移演出记录、"
         @"推荐反馈与能量校准；导入前会自动备份当前数据。\n\n"
         @"演出前体检\n"

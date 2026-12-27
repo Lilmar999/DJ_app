@@ -30,6 +30,7 @@ import neural_grid
 import recommendations
 import recommendation_feedback
 import serato_sync
+import session_history
 import storage_report
 import task_center
 import usb_export
@@ -5926,6 +5927,145 @@ class PreflightCheckTests(unittest.TestCase):
             )
             self.assertEqual(report["level"], "error")
             self.assertEqual(report["items"][0]["id"], "serato_library")
+
+
+class SessionHistoryTests(unittest.TestCase):
+    def _model(self) -> dict:
+        return {
+            "session_count": 2,
+            "transition_count": 5,
+            "sessions": [
+                {
+                    "id": "older",
+                    "started_at": 1000,
+                    "ended_at": 2000,
+                    "summary": {
+                        "played_count": 2,
+                        "transition_count": 1,
+                        "bpm_start": 120,
+                        "bpm_end": 128,
+                    },
+                    "tracks": [
+                        {
+                            "identity": "a",
+                            "title": "First",
+                            "artist": "Don Toliver",
+                            "bpm": 120,
+                            "energy": 0.4,
+                            "style": "cloud_rap",
+                            "played_at": 1010,
+                        },
+                        {
+                            "identity": "b",
+                            "title": "Second",
+                            "artist": "don toliver",
+                            "bpm": 128,
+                            "energy": 0.6,
+                            "style": "cloud_rap",
+                            "played_at": 1100,
+                        },
+                    ],
+                },
+                {
+                    "id": "newer",
+                    "started_at": 3000,
+                    "ended_at": 3600,
+                    "tracks": [
+                        {
+                            "identity": "c",
+                            "title": "Third",
+                            "artist": "A",
+                            "bpm": 100,
+                            "energy": 0.5,
+                            "style": "house",
+                        },
+                        {
+                            "identity": "d",
+                            "title": "Fourth",
+                            "artist": "B",
+                            "bpm": 104,
+                            "energy": 0.7,
+                            "style": "house",
+                        },
+                    ],
+                    "transitions": [
+                        {"bpm_delta": 4.0, "energy_delta": 0.2},
+                    ],
+                },
+            ],
+        }
+
+    def test_build_history_orders_sessions_newest_first(self) -> None:
+        history = session_history.build_history(self._model())
+        self.assertTrue(history["ok"])
+        self.assertEqual(
+            [item["id"] for item in history["sessions"]],
+            ["newer", "older"],
+        )
+        self.assertEqual(history["totals"]["sessions"], 2)
+        self.assertEqual(history["totals"]["tracks"], 4)
+        self.assertEqual(history["totals"]["transitions"], 2)
+        self.assertEqual(history["totals"]["learned_sessions"], 2)
+        self.assertEqual(history["totals"]["learned_transitions"], 5)
+
+    def test_build_history_limit(self) -> None:
+        history = session_history.build_history(self._model(), limit=1)
+        self.assertEqual([item["id"] for item in history["sessions"]], ["newer"])
+        self.assertEqual(history["totals"]["sessions"], 2)
+
+    def test_transitions_computed_when_missing(self) -> None:
+        history = session_history.build_history(self._model())
+        older = history["sessions"][1]
+        self.assertEqual(len(older["transitions"]), 1)
+        mix = older["transitions"][0]
+        self.assertEqual(mix["from_title"], "First")
+        self.assertEqual(mix["to_title"], "Second")
+        self.assertEqual(mix["from_index"], 0)
+        self.assertEqual(mix["to_index"], 1)
+        self.assertAlmostEqual(mix["bpm_delta"], 8.0, places=2)
+        self.assertAlmostEqual(mix["energy_delta"], 0.2, places=3)
+        self.assertTrue(mix["same_artist"])
+        self.assertTrue(mix["from_style_display"])
+        self.assertEqual(older["tracks"][0]["position"], 1)
+
+    def test_stored_transitions_are_preferred(self) -> None:
+        history = session_history.build_history(self._model())
+        newer = history["sessions"][0]
+        self.assertEqual(len(newer["transitions"]), 1)
+        mix = newer["transitions"][0]
+        self.assertAlmostEqual(mix["bpm_delta"], 4.0, places=2)
+        self.assertAlmostEqual(mix["energy_delta"], 0.2, places=3)
+        self.assertFalse(mix["same_artist"])
+        self.assertEqual(mix["from_style"], "house")
+
+    def test_missing_track_fields_default_safely(self) -> None:
+        history = session_history.build_history(
+            {
+                "sessions": [
+                    {
+                        "started_at": 10,
+                        "ended_at": 20,
+                        "tracks": [{"title": ""}, "not-a-dict"],
+                    }
+                ]
+            }
+        )
+        session = history["sessions"][0]
+        self.assertEqual(session["played_count"], 1)
+        self.assertEqual(session["tracks"][0]["title"], "未知曲目")
+        self.assertEqual(session["tracks"][0]["bpm"], 0.0)
+        self.assertEqual(session["tracks"][0]["energy"], 0.0)
+        self.assertEqual(session["transitions"], [])
+
+    def test_render_html_escapes_script_close(self) -> None:
+        history = self._model()
+        history["sessions"][0]["tracks"][0]["title"] = "</script><script>x"
+        html = session_history.render_session_history_html(history)
+        self.assertNotIn("__PAYLOAD__", html)
+        self.assertIn("<\\/script><script>x", html)
+        self.assertNotIn("</script><script>x", html)
+        self.assertEqual(html.count("</script>"), 2)
+        self.assertIn("演出历史", html)
 
 
 if __name__ == "__main__":
