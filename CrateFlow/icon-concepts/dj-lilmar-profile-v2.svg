@@ -1,0 +1,236 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="iconClip">
+      <rect x="12" y="12" width="1000" height="1000" rx="214" ry="214"/>
+    </clipPath>
+    <filter id="paperGrain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.88" numOctaves="2" seed="17" result="noise"/>
+      <feColorMatrix in="noise" type="saturate" values="0" result="gray"/>
+      <feComponentTransfer in="gray" result="grain">
+        <feFuncA type="table" tableValues="0 0.065"/>
+      </feComponentTransfer>
+      <feBlend in="SourceGraphic" in2="grain" mode="multiply"/>
+    </filter>
+
+    <linearGradient id="bgGrad" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#52788c"/>
+      <stop offset="0.48" stop-color="#36596d"/>
+      <stop offset="1" stop-color="#1b3040"/>
+    </linearGradient>
+    <radialGradient id="spotGrad" cx="50%" cy="42%" r="56%">
+      <stop offset="0" stop-color="#86a9b7" stop-opacity="0.47"/>
+      <stop offset="0.6" stop-color="#668a9c" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#35566a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="skinGrad" x1="0.12" y1="0.06" x2="0.83" y2="0.92">
+      <stop offset="0" stop-color="#f5c486"/>
+      <stop offset="0.46" stop-color="#e4a566"/>
+      <stop offset="1" stop-color="#bb733f"/>
+    </linearGradient>
+    <linearGradient id="neckGrad" x1="0.15" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#d18f57"/>
+      <stop offset="0.56" stop-color="#ac683b"/>
+      <stop offset="1" stop-color="#7e492d"/>
+    </linearGradient>
+    <linearGradient id="hairGrad" x1="0.1" y1="0" x2="0.82" y2="1">
+      <stop offset="0" stop-color="#fff775"/>
+      <stop offset="0.42" stop-color="#f2d83f"/>
+      <stop offset="0.8" stop-color="#d1ac25"/>
+      <stop offset="1" stop-color="#ad8619"/>
+    </linearGradient>
+    <linearGradient id="bandGrad" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#263d4b"/>
+      <stop offset="0.5" stop-color="#152733"/>
+      <stop offset="1" stop-color="#0b141c"/>
+    </linearGradient>
+    <linearGradient id="cupGrad" x1="0.1" y1="0.05" x2="0.88" y2="0.95">
+      <stop offset="0" stop-color="#52788a"/>
+      <stop offset="0.42" stop-color="#294756"/>
+      <stop offset="1" stop-color="#10212c"/>
+    </linearGradient>
+    <linearGradient id="padGrad" x1="0.2" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#7899a6"/>
+      <stop offset="0.56" stop-color="#426674"/>
+      <stop offset="1" stop-color="#213d4b"/>
+    </linearGradient>
+    <linearGradient id="jacketGrad" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#2d3e4c"/>
+      <stop offset="0.5" stop-color="#1b2833"/>
+      <stop offset="1" stop-color="#0f1720"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#iconClip)">
+    <!-- Quiet blue-green studio field -->
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#bgGrad)"/>
+    <circle cx="502" cy="450" r="405" fill="url(#spotGrad)"/>
+    <polygon points="0,0 1024,0 1024,260 0,348" fill="#6b91a3" opacity="0.13"/>
+    <polygon points="0,857 1024,720 1024,1024 0,1024" fill="#12222e" opacity="0.46"/>
+
+    <!-- Headphone band sits behind the hair -->
+    <path d="M354 247 C387 145 480 96 571 105 C665 114 738 190 728 307 C726 352 709 396 678 430"
+          fill="none" stroke="#0b131b" stroke-width="54" stroke-linecap="round"/>
+    <path d="M360 242 C395 153 484 112 567 120 C649 128 716 194 709 298 C707 340 694 383 663 416"
+          fill="none" stroke="url(#bandGrad)" stroke-width="34" stroke-linecap="round"/>
+    <path d="M374 228 C411 151 487 126 560 132 C628 137 684 186 694 266"
+          fill="none" stroke="#58798a" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+
+    <!-- Back of neck and shoulders -->
+    <path d="M155 1024 L181 884 C197 815 248 764 340 730 L410 699 L486 752 L568 698 C658 710 731 777 772 863 L824 1024 Z"
+          fill="url(#jacketGrad)" stroke="#0b1219" stroke-width="7" stroke-linejoin="round"/>
+    <polygon points="203,1024 222,898 274,804 337,764 366,844 342,1024" fill="#344756" opacity="0.72"/>
+    <polygon points="655,738 736,815 778,1024 692,1024 659,851" fill="#263846" opacity="0.78"/>
+
+    <!-- Neck -->
+    <path d="M362 591 L526 650 L588 554 L624 664 L556 767 L407 744 L349 681 Z"
+          fill="url(#neckGrad)" stroke="#4d3121" stroke-width="5" stroke-linejoin="round"/>
+    <polygon points="475,663 558,625 596,568 621,663 556,766 492,746" fill="#8c512f" opacity="0.64"/>
+    <path d="M386 672 Q432 714 487 729" fill="none" stroke="#684229" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+
+    <!-- Jacket collar -->
+    <path d="M331 720 Q395 789 483 806 Q552 807 616 747 L657 777 Q604 855 501 874 Q395 875 303 796 Z"
+          fill="#233442" stroke="#0c141b" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M342 754 Q416 813 489 823 Q563 823 629 770"
+          fill="none" stroke="#48616f" stroke-width="4.5" stroke-linecap="round" opacity="0.64"/>
+
+    <!-- Handsome young male profile -->
+    <path d="M388 320
+             C369 344 357 373 350 398
+             C342 421 326 445 310 466
+             L281 499
+             C273 509 278 518 292 521
+             L311 525
+             L318 541
+             C308 547 307 554 310 559
+             C314 566 324 566 333 561
+             L329 580
+             C324 607 339 630 364 644
+             C398 661 445 670 491 660
+             C531 651 558 617 572 573
+             L590 494
+             L598 403
+             L582 332
+             Z"
+          fill="url(#skinGrad)" stroke="#4c3222" stroke-width="5.5" stroke-linejoin="round"/>
+
+    <!-- Facial light planes -->
+    <polygon points="372,347 414,332 441,370 427,426 386,448 354,418" fill="#f8cf97" opacity="0.58"/>
+    <polygon points="334,470 365,447 381,484 367,538 342,574 331,538 344,505" fill="#f5c388" opacity="0.58"/>
+    <polygon points="322,415 355,398 385,415 375,439 344,443" fill="#f8cc91" opacity="0.48"/>
+
+    <!-- Jaw, cheek, and nose-side shadows -->
+    <polygon points="507,658 555,620 577,569 590,494 598,403 582,334 548,344 562,417 550,502 519,578 466,631" fill="#a15c35" opacity="0.58"/>
+    <polygon points="348,603 389,638 449,662 479,648 421,628 378,596 356,563" fill="#b36c40" opacity="0.58"/>
+    <polygon points="314,460 333,445 345,480 341,526 320,514 303,498" fill="#ba7447" opacity="0.6"/>
+    <polygon points="316,538 337,546 352,566 334,570 312,557" fill="#b26b42" opacity="0.52"/>
+    <polygon points="289,501 320,483 317,506 277,516" fill="#f9d09a" opacity="0.58"/>
+
+    <!-- Eyebrow -->
+    <path d="M316 395 Q348 380 385 391" fill="none" stroke="#5e421d" stroke-width="9" stroke-linecap="round"/>
+    <path d="M320 392 Q350 382 378 389" fill="none" stroke="#7b581f" stroke-width="3.5" stroke-linecap="round"/>
+
+    <!-- Side-view eye -->
+    <path d="M317 421 Q343 405 374 416 Q349 435 321 429 Z"
+          fill="#f5f1e2" stroke="#2b1e17" stroke-width="4.2" stroke-linejoin="round"/>
+    <path d="M317 421 Q343 405 374 416" fill="none" stroke="#211712" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M321 429 Q349 435 374 416" fill="none" stroke="#7b4c31" stroke-width="2.8" stroke-linecap="round"/>
+    <ellipse cx="331" cy="421" rx="6.5" ry="10.5" fill="#45786e"/>
+    <ellipse cx="329" cy="421" rx="2.8" ry="7.4" fill="#11161a"/>
+    <circle cx="332" cy="417" r="2.1" fill="#edf5e9"/>
+    <path d="M315 412 Q345 399 378 411" fill="none" stroke="#3a281c" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M332 442 Q355 444 377 430" fill="none" stroke="#a3633e" stroke-width="2.6" stroke-linecap="round" opacity="0.76"/>
+
+    <!-- Nose contour and nostril -->
+    <path d="M342 407 C329 432 309 457 286 479 L268 503"
+          fill="none" stroke="#4e3322" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M292 483 L315 468" fill="none" stroke="#f7cb92" stroke-width="4" stroke-linecap="round" opacity="0.78"/>
+    <path d="M276 512 Q287 506 298 513" fill="none" stroke="#563724" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M305 526 Q316 534 330 532" fill="none" stroke="#9b5a37" stroke-width="3.3" stroke-linecap="round"/>
+
+    <!-- Lips -->
+    <path d="M307 554 Q318 542 331 545 Q338 552 333 560 Q319 562 310 558 Z"
+          fill="#a45f3e" stroke="#573625" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M309 559 Q323 563 334 559 Q330 573 317 576 Q308 572 309 559 Z"
+          fill="#c27b53" stroke="#573625" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M311 559 Q322 561 333 559" fill="none" stroke="#6c3d2a" stroke-width="2.5" stroke-linecap="round"/>
+
+    <!-- Chin and jaw definition -->
+    <path d="M332 590 Q329 612 346 629" fill="none" stroke="#a15c37" stroke-width="3.2" stroke-linecap="round" opacity="0.7"/>
+    <path d="M364 644 Q407 664 454 661" fill="none" stroke="#6e432a" stroke-width="3.8" stroke-linecap="round"/>
+
+    <!-- Studio monitor headphone cup sits visibly over the ear and rear jaw -->
+    <g transform="rotate(-8 568 493)">
+      <rect x="502" y="368" width="158" height="260" rx="76"
+            fill="url(#cupGrad)" stroke="#0b141c" stroke-width="7"/>
+      <rect x="520" y="388" width="118" height="214" rx="57"
+            fill="url(#padGrad)" stroke="#132631" stroke-width="5"/>
+      <ellipse cx="585" cy="495" rx="42" ry="72" fill="#213b49" stroke="#0c171f" stroke-width="5"/>
+      <ellipse cx="594" cy="495" rx="17" ry="38" fill="#5f8290" opacity="0.82"/>
+      <path d="M540 417 C563 398 598 397 621 415" fill="none" stroke="#a0bcc4" stroke-width="5" stroke-linecap="round" opacity="0.58"/>
+      <rect x="640" y="434" width="36" height="122" rx="18" fill="#172b37" stroke="#0c151d" stroke-width="5"/>
+      <path d="M658 454 L670 470 L660 483 L671 498 L661 514 L672 531"
+            fill="none" stroke="#537483" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <path d="M684 430 Q663 450 646 462" fill="none" stroke="#111d27" stroke-width="10" stroke-linecap="round"/>
+    <path d="M675 428 Q657 445 641 456" fill="none" stroke="#5c7d8b" stroke-width="3.5" stroke-linecap="round"/>
+
+    <!-- Swept-back golden hair with layered, sharp tufts -->
+    <path d="M375 346
+             C355 321 346 286 358 255
+             C334 258 315 249 299 232
+             C338 226 371 212 395 190
+             C420 167 451 148 489 136
+             C472 155 469 176 476 194
+             C512 177 550 173 582 183
+             C618 194 646 217 665 246
+             C638 240 611 246 592 261
+             C630 273 660 301 675 337
+             C650 330 627 336 608 351
+             C638 380 651 414 647 450
+             C628 433 607 425 586 426
+             L576 393
+             C567 360 545 340 512 335
+             C466 328 417 347 375 346 Z"
+          fill="url(#hairGrad)" stroke="#806417" stroke-width="4.2" stroke-linejoin="round"/>
+
+    <!-- Hair light and shadow planes -->
+    <polygon points="489,136 476,194 510,218 536,192 550,174" fill="#fff89a" opacity="0.8"/>
+    <polygon points="582,183 592,261 629,272 654,246 665,246" fill="#fbe95e" opacity="0.78"/>
+    <polygon points="665,246 638,289 680,333 675,337 630,302 592,261" fill="#d6b127" opacity="0.66"/>
+    <polygon points="675,337 647,378 647,450 608,351 638,340" fill="#c59e21" opacity="0.7"/>
+    <polygon points="647,450 586,426 576,393 607,425" fill="#a9831a" opacity="0.72"/>
+    <polygon points="358,255 395,278 423,316 375,333 347,291" fill="#cfa824" opacity="0.58"/>
+    <polygon points="512,335 550,290 549,341 533,370" fill="#bb951d" opacity="0.66"/>
+    <polygon points="586,322 615,273 621,326 606,362" fill="#b28b19" opacity="0.56"/>
+
+    <!-- Hair-flow strokes -->
+    <g fill="none" stroke="#a57f16" stroke-width="4.4" stroke-linecap="round" opacity="0.68">
+      <path d="M377 264 C421 251 466 250 507 267"/>
+      <path d="M410 209 C461 199 512 208 547 234"/>
+      <path d="M500 151 C548 165 588 198 607 242"/>
+      <path d="M606 218 C639 247 658 286 663 324"/>
+      <path d="M647 365 C646 389 638 414 623 435"/>
+      <path d="M385 322 C433 334 478 329 514 313"/>
+    </g>
+    <g fill="none" stroke="#fff385" stroke-width="4" stroke-linecap="round" opacity="0.72">
+      <path d="M497 151 C518 170 535 201 544 232"/>
+      <path d="M566 184 C596 201 620 226 634 252"/>
+      <path d="M423 217 C462 208 500 216 530 238"/>
+    </g>
+
+    <!-- Sideburn tucked under the headphone -->
+    <path d="M595 344 C607 369 612 393 608 419 L590 437 L580 398 L578 348 Z"
+          fill="#c7a021" stroke="#806317" stroke-width="3.5" stroke-linejoin="round"/>
+
+    <!-- A small headphone shell highlight sits over the hair edge -->
+    <path d="M646 366 C669 381 686 409 689 441"
+          fill="none" stroke="#7897a2" stroke-width="5" stroke-linecap="round" opacity="0.55"/>
+
+    <!-- Subtle screen-capture grain -->
+    <rect x="12" y="12" width="1000" height="1000" fill="transparent" filter="url(#paperGrain)" opacity="0.42"/>
+  </g>
+
+  <!-- Slim icon rim -->
+  <rect x="12" y="12" width="1000" height="1000" rx="214" ry="214"
+        fill="none" stroke="#0e1821" stroke-width="24"/>
+</svg>

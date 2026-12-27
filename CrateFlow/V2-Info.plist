@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>CrateFlow V3.0.12</string>
+    <key>CFBundleExecutable</key>
+    <string>DJ_LilmarAudioV2</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.a1234.music-auto.v2</string>
+    <key>CFBundleName</key>
+    <string>CrateFlow V3.0.12</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>3.0.12</string>
+    <key>CFBundleVersion</key>
+    <string>3.0.12</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>用于打开用户配置的 Serato 新歌 Crate、导入歌曲并点击“分析文件”。</string>
+</dict>
+</plist>

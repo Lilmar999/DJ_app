@@ -1,0 +1,42 @@
+# Local runtime state and personal data
+state/
+logs/
+backups/
+.release-smoke-data/
+.release-smoke-config.json
+kanye_bpm_overrides.json
+打开app后报错.rtf
+com.a1234.music-auto.plist
+
+# Downloaded/private media and generated promotion output
+*.mp3
+*.flac
+*.ncm
+*.m4a
+*.wav
+dj-lilmar-promo-15s-16x9.mp4
+dj-lilmar-promo-cover.png
+promo-video/
+
+# Local build environments and model caches
+.venv-analysis/
+.cache/
+.pnpm-store/
+bin/
+dist/
+*.iconset/
+*.app/
+AppIcon-v*.icns
+AppIcon-v*.png
+
+# Python and editor noise
+__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/
+
+# Local release secrets
+.env
+.env.*
+!.env.example

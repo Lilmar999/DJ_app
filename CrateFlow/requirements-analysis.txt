@@ -1,0 +1,11 @@
+numpy==1.26.4
+scipy==1.13.1
+soundfile==0.12.1
+librosa==0.10.2.post1
+torch==2.3.1
+torchaudio==2.3.1
+essentia-tensorflow==2.1b6.dev1177
+einops==0.8.2
+rotary-embedding-torch==0.6.4
+tqdm==4.70.1
+beat-this==1.1.0
