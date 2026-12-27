@@ -379,6 +379,18 @@ static void RunAlertPreservingFrontmostApplication(NSAlert *alert) {
     }
 }
 
+static NSModalResponse RunAlertPreservingFrontmostApplicationResponse(NSAlert *alert) {
+    NSRunningApplication *previous = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if ([previous.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+        previous = nil;
+    }
+    NSModalResponse response = [alert runModal];
+    if (previous && !previous.terminated) {
+        [previous activateWithOptions:0];
+    }
+    return response;
+}
+
 static NSColor *CamelotKeyColor(NSInteger number) {
     static NSArray<NSColor *> *colors;
     static dispatch_once_t onceToken;
@@ -3101,6 +3113,10 @@ static NSView *VerticalFlexibleSpacer(void) {
 @property(nonatomic, strong) NSButton *calibrationClearButton;
 @property(nonatomic, strong) NSTextField *sessionSummaryLabel;
 @property(nonatomic, strong) NSButton *sessionDetailsButton;
+@property(nonatomic, strong) NSButton *sessionExportButton;
+@property(nonatomic, strong) NSButton *sessionImportButton;
+@property(nonatomic, strong) NSTextField *preflightSummaryLabel;
+@property(nonatomic, strong) NSButton *preflightButton;
 @property(nonatomic, strong) NSTextField *beatgridQualitySummaryLabel;
 @property(nonatomic, strong) NSButton *beatgridQualityButton;
 
@@ -3445,6 +3461,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     [self addTaskCenterPanel];
     [self addBeatgridQualityPanel];
     [self addSessionSummaryPanel];
+    [self addPreflightPanel];
     [self addRecentSection];
     self.tabContainer = [[NSView alloc] initWithFrame:NSZeroRect];
     self.tabContainer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5118,11 +5135,61 @@ static NSView *VerticalFlexibleSpacer(void) {
                                                     action:@selector(showLastSessionDetails:)
                                                    tooltip:@"查看最近演出详情"];
     self.sessionDetailsButton.enabled = NO;
+    self.sessionExportButton = [self iconButtonWithSymbol:@"square.and.arrow.up"
+                                                   target:self
+                                                   action:@selector(exportSessionProfile:)
+                                                  tooltip:@"导出演出档案（换电脑迁移）"];
+    self.sessionImportButton = [self iconButtonWithSymbol:@"square.and.arrow.down"
+                                                   target:self
+                                                   action:@selector(importSessionProfile:)
+                                                  tooltip:@"导入演出档案"];
     NSStackView *header = [self horizontalStackWithViews:@[
         icon,
         titles,
         FlexibleSpacer(),
+        self.sessionExportButton,
+        self.sessionImportButton,
         self.sessionDetailsButton,
+    ] spacing:10];
+    [header setAlignment:NSLayoutAttributeCenterY];
+    PanelView *panel = [self panelWithContent:header];
+    [self appendToolsView:panel];
+}
+
+- (void)addPreflightPanel {
+    NSView *icon = [self iconTileNamed:@"checkmark.shield"
+                                 color:[NSColor systemGreenColor]];
+    NSTextField *title = [self labelWithText:@"演出前体检"
+                                        size:14
+                                      weight:NSFontWeightSemibold
+                                       color:AppTextPrimary()];
+    self.preflightSummaryLabel = [self labelWithText:@"上台前检查曲库、BPM 与 BeatGrid"
+                                                size:10.5
+                                              weight:NSFontWeightRegular
+                                               color:AppTextSecondary()];
+    for (NSTextField *label in @[title, self.preflightSummaryLabel]) {
+        label.maximumNumberOfLines = 1;
+        label.lineBreakMode = NSLineBreakByTruncatingTail;
+        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                      forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [label setContentHuggingPriority:NSLayoutPriorityDefaultLow
+                          forOrientation:NSLayoutConstraintOrientationHorizontal];
+    }
+    NSStackView *titles = [self verticalStackWithViews:@[
+        title,
+        self.preflightSummaryLabel,
+    ] spacing:1];
+    [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                    forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.preflightButton = [self iconButtonWithSymbol:@"checklist"
+                                               target:self
+                                               action:@selector(runPreflightCheck:)
+                                              tooltip:@"开始演出前体检"];
+    NSStackView *header = [self horizontalStackWithViews:@[
+        icon,
+        titles,
+        FlexibleSpacer(),
+        self.preflightButton,
     ] spacing:10];
     [header setAlignment:NSLayoutAttributeCenterY];
     PanelView *panel = [self panelWithContent:header];
@@ -7185,12 +7252,11 @@ static NSView *VerticalFlexibleSpacer(void) {
     BOOL seratoRunning = [status[@"serato_running"] boolValue];
     NSInteger pendingSync = [status[@"pending_sync"] integerValue];
     NSInteger pendingAnalysis = [status[@"pending_analysis"] integerValue];
-    NSInteger pendingCrate = [status[@"pending_crate"] integerValue];
     NSInteger unanalyzed = [status[@"unanalyzed"] integerValue];
 
     switch (self.autopilotState) {
         case V2AutopilotIdle: {
-            BOOL work = pendingSync > 0 || pendingAnalysis > 0 || pendingCrate > 0;
+            BOOL work = pendingSync > 0 || pendingAnalysis > 0;
             if (!work) {
                 self.pendingObservedAt = 0;
                 [self updateIdleStatus];
@@ -7364,7 +7430,7 @@ static NSView *VerticalFlexibleSpacer(void) {
             self.completionMessageUntil = Uptime() + 18.0;
             self.lastCompletionDetail = self.lastCompletionDetail.length > 0
                 ? self.lastCompletionDetail
-                : @"BPM 修正与 Crate 归类已完成";
+                : @"BPM 修正与 BeatGrid 校准已完成";
             self.autoSwitch.enabled = YES;
             [self updateIdleStatus];
             [self refreshStorageReport];
@@ -7418,7 +7484,6 @@ static NSView *VerticalFlexibleSpacer(void) {
             }
             NSInteger staged = [payload[@"staged_count_now"] integerValue];
             mainSelf.stagedCount = staged;
-            NSInteger pendingCrate = [payload[@"pending_crate"] integerValue];
             NSInteger pendingAnalysis = [payload[@"pending_analysis"] integerValue];
             if (staged > 0) {
                 mainSelf.autopilotState = V2AutopilotWaitLaunchForAnalysis;
@@ -7428,7 +7493,7 @@ static NSView *VerticalFlexibleSpacer(void) {
                                   color:[NSColor systemBlueColor]
                                    busy:YES];
                 [mainSelf launchSerato];
-            } else if (pendingCrate > 0 && pendingAnalysis == 0) {
+            } else if (pendingAnalysis == 0) {
                 [mainSelf beginFinish];
             } else {
                 [mainSelf failAutopilot:@"没有找到可分析的新歌"];
@@ -7445,7 +7510,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     self.autopilotState = V2AutopilotQuitForFinish;
     self.stateSince = Uptime();
     [self setPhaseTitle:@"正在保存分析结果"
-                 detail:@"准备修正 BPM 并归类 Crate"
+                 detail:@"准备修正 BPM 并校准 BeatGrid"
                   color:[NSColor systemBlueColor]
                    busy:YES];
     [self terminateSerato];
@@ -7468,8 +7533,8 @@ static NSView *VerticalFlexibleSpacer(void) {
     self.criticalWriteInFlight = YES;
     self.autoSwitch.enabled = NO;
     self.stateSince = Uptime();
-    [self setPhaseTitle:@"正在校准 BPM、网格并归类"
-                 detail:@"先调整 BPM，再对齐低频鼓点网格，最后归类"
+    [self setPhaseTitle:@"正在校准 BPM 和 BeatGrid"
+                 detail:@"先调整低 BPM，再对齐低频鼓点网格"
                   color:[NSColor systemBlueColor]
                    busy:YES];
 
@@ -7490,25 +7555,22 @@ static NSView *VerticalFlexibleSpacer(void) {
             mainSelf.criticalWriteInFlight = NO;
             mainSelf.autoSwitch.enabled = mainSelf.autoEnabled && !mainSelf.usbExportInFlight;
             if (!payload || ![payload[@"ok"] boolValue]) {
-                [mainSelf failAutopilot:(payload[@"error"] ?: @"BPM、网格或 Crate 整理失败")];
+                [mainSelf failAutopilot:(payload[@"error"] ?: @"BPM 或网格校准失败")];
                 return;
             }
             NSString *bpmResult = [payload[@"bpm_result"] isKindOfClass:[NSString class]] ? payload[@"bpm_result"] : @"";
-            NSString *crateResult = [payload[@"crate_result"] isKindOfClass:[NSString class]] ? payload[@"crate_result"] : @"";
             NSDictionary *gridResult = [payload[@"beatgrid_result"] isKindOfClass:[NSDictionary class]] ? payload[@"beatgrid_result"] : @{};
             mainSelf.lastFixedCount = [mainSelf countAfterPrefix:@"bpm_fixed_" inResult:bpmResult];
             NSInteger gridFixedCount = [gridResult[@"written"] respondsToSelector:@selector(integerValue)]
                 ? [gridResult[@"written"] integerValue]
                 : 0;
-            mainSelf.lastOrganizedCount = [mainSelf countAfterPrefix:@"organized_" inResult:crateResult];
 
             if (mainSelf.analysisTimedOut) {
                 mainSelf.lastCompletionDetail = @"部分歌曲未识别 BPM，其他新歌已完成整理";
             } else {
-                mainSelf.lastCompletionDetail = [NSString stringWithFormat:@"已修正 %@ 首 BPM · 校准 %@ 首网格 · %@ 首已归类到 Crate",
+                mainSelf.lastCompletionDetail = [NSString stringWithFormat:@"已修正 %@ 首 BPM · 校准 %@ 首网格",
                                                   IntegerText(mainSelf.lastFixedCount),
-                                                  IntegerText(gridFixedCount),
-                                                  IntegerText(mainSelf.lastOrganizedCount)];
+                                                  IntegerText(gridFixedCount)];
             }
 
             if (!mainSelf.autoEnabled) {
@@ -7900,107 +7962,6 @@ static NSView *VerticalFlexibleSpacer(void) {
         return NO;
     }
 
-    // 4. Search each track inside Serato and drag it into its target BPM crate.
-    NSArray<NSDictionary *> *groups = snapshot[@"groups"];
-    for (NSDictionary *group in groups) {
-        if (!self.autoEnabled) {
-            if (error) *error = @"已关闭自动整理";
-            return NO;
-        }
-        NSString *crateName = group[@"crate"];
-        NSString *parentName = group[@"parent"];
-        BOOL parentExpanded = [group[@"parent_expanded"] boolValue];
-        NSMutableArray<NSString *> *searchTerms = [NSMutableArray array];
-        for (NSDictionary *item in group[@"items"] ?: @[]) {
-            NSString *title = [item[@"title"] isKindOfClass:[NSString class]]
-                ? item[@"title"] : @"";
-            NSString *artist = [item[@"artist"] isKindOfClass:[NSString class]]
-                ? item[@"artist"] : @"";
-            NSString *term = @"";
-            if (title.length > 0 && artist.length > 0) {
-                term = [NSString stringWithFormat:@"%@ %@", artist, title];
-            } else if (title.length > 0) {
-                term = title;
-            } else if ([item[@"file_name"] isKindOfClass:[NSString class]]) {
-                term = [item[@"file_name"] stringByDeletingPathExtension];
-            }
-            if (term.length > 0) {
-                [searchTerms addObject:term];
-            }
-        }
-        if (![crateName isKindOfClass:[NSString class]] || searchTerms.count == 0) {
-            continue;
-        }
-
-        [self setBatchStatusTitle:@"正在归类到 Crate"
-                           detail:crateName
-                            color:[NSColor systemBlueColor]
-                             busy:YES];
-        NSSet<NSString *> *targetIds = [NSSet setWithArray:
-            [group[@"items"] valueForKey:@"portable_id"] ?: @[]];
-        NSString *dragError = nil;
-        BOOL dragged = [SeratoUIAutomation dragSeratoTracks:searchTerms
-                                               toCrateName:crateName
-                                                parentName:parentName
-                                            parentExpanded:parentExpanded
-                                                     error:&dragError];
-        BOOL landed = NO;
-        if (dragged) {
-            NSDictionary *afterGroup = nil;
-            landed = [self waitForPipelineSnapshot:&afterGroup
-                                              test:^BOOL(NSDictionary *value) {
-                for (NSDictionary *item in value[@"items"] ?: @[]) {
-                    if ([targetIds containsObject:item[@"portable_id"]]
-                        && ![item[@"in_target_crate"] boolValue]) {
-                        return NO;
-                    }
-                }
-                return YES;
-            }
-                                           timeout:12.0
-                                          progress:nil
-                                             error:&dragError];
-            if (landed) {
-                snapshot = afterGroup;
-            }
-        }
-        if (!landed) {
-            if (!self.autoEnabled) {
-                if (error) *error = @"已关闭自动整理";
-                return NO;
-            }
-            usleep(800000);
-            dragged = [SeratoUIAutomation dragSeratoTracks:searchTerms
-                                               toCrateName:crateName
-                                                parentName:parentName
-                                            parentExpanded:parentExpanded
-                                                     error:&dragError];
-            if (dragged) {
-                NSDictionary *afterGroup = nil;
-                landed = [self waitForPipelineSnapshot:&afterGroup
-                                                  test:^BOOL(NSDictionary *value) {
-                    for (NSDictionary *item in value[@"items"] ?: @[]) {
-                        if ([targetIds containsObject:item[@"portable_id"]]
-                            && ![item[@"in_target_crate"] boolValue]) {
-                            return NO;
-                        }
-                    }
-                    return YES;
-                }
-                                               timeout:12.0
-                                              progress:nil
-                                                 error:&dragError];
-                if (landed) {
-                    snapshot = afterGroup;
-                }
-            }
-        }
-        if (!landed) {
-            if (error) *error = dragError ?: @"无法把歌曲拖入目标 Crate";
-            return NO;
-        }
-    }
-
     snapshot = [self runPipelineAction:@"--ui-status" extraArgs:@[] error:error];
     if (!snapshot) {
         return NO;
@@ -8011,12 +7972,11 @@ static NSView *VerticalFlexibleSpacer(void) {
         return NO;
     }
 
-    // 5. Acknowledge only our local JSON queue; Serato has already saved its own DB.
+    // 4. Acknowledge only our local JSON queue; Serato has already saved its own DB.
     NSString *ackPath = ProjectPath(@"state/ui_ack.json");
     NSDictionary *ackPayload = @{
         @"items": snapshot[@"items"] ?: @[],
         @"unresolved": snapshot[@"unresolved"] ?: @[],
-        @"unclassified": snapshot[@"unclassified"] ?: @[],
     };
     [self writeJSON:ackPath value:ackPayload];
     NSString *ackError = nil;
@@ -8043,7 +8003,7 @@ static NSView *VerticalFlexibleSpacer(void) {
 
     NSInteger unresolvedCount = [snapshot[@"unresolved"] count];
     NSString *detail = [NSString stringWithFormat:
-        @"已导入 %@ 首新歌 · 已完成 BPM 分析与 Crate 归类",
+        @"已导入 %@ 首新歌 · 已完成 BPM 分析",
         IntegerText((long long)batchCount)];
     if (unresolvedCount > 0) {
         detail = [detail stringByAppendingFormat:@" · %@ 首未识别 BPM",
@@ -8717,6 +8677,228 @@ static NSView *VerticalFlexibleSpacer(void) {
     });
 }
 
+- (void)runPreflightCheck:(id)sender {
+    if (!self.preflightButton.enabled) {
+        return;
+    }
+    self.preflightButton.enabled = NO;
+    self.preflightSummaryLabel.stringValue = @"正在体检…";
+    __weak AppDelegate *weakSelf = self;
+    dispatch_async(self.workerQueue, ^{
+        AppDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *output = nil;
+        NSString *error = nil;
+        NSInteger code = [strongSelf runPythonScript:ProjectPath(@"preflight_check.py")
+                                           arguments:@[@"--json"]
+                                              output:&output
+                                               error:&error];
+        NSDictionary *payload = [strongSelf dictionaryFromOutput:output];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppDelegate *mainSelf = weakSelf;
+            if (!mainSelf) return;
+            mainSelf.preflightButton.enabled = YES;
+            if (code != 0 || ![payload isKindOfClass:[NSDictionary class]]
+                || ![payload[@"ok"] boolValue]) {
+                NSString *message = payload[@"error"] ?: error ?: @"未知错误";
+                mainSelf.preflightSummaryLabel.stringValue = @"体检失败";
+                [mainSelf showAlert:@"演出前体检失败" informative:message];
+                return;
+            }
+            NSArray *items = [payload[@"items"] isKindOfClass:[NSArray class]]
+                ? payload[@"items"] : @[];
+            NSInteger errorCount = 0;
+            NSInteger warnCount = 0;
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            NSDictionary *tags = @{
+                @"error": @"✕ 严重",
+                @"warn": @"! 提醒",
+                @"ok": @"✓ 通过",
+            };
+            for (NSString *level in @[@"error", @"warn", @"ok"]) {
+                for (NSDictionary *item in items) {
+                    if (![item isKindOfClass:[NSDictionary class]]) continue;
+                    if (![item[@"level"] isEqual:level]) continue;
+                    if ([level isEqualToString:@"error"]) errorCount++;
+                    if ([level isEqualToString:@"warn"]) warnCount++;
+                    [lines addObject:[NSString stringWithFormat:@"%@｜%@：%@",
+                        tags[level] ?: level,
+                        item[@"title"] ?: @"",
+                        item[@"detail"] ?: @""]];
+                    NSArray *examples = [item[@"examples"] isKindOfClass:[NSArray class]]
+                        ? item[@"examples"] : @[];
+                    for (NSString *example in examples) {
+                        [lines addObject:[NSString stringWithFormat:@"      · %@", example]];
+                    }
+                }
+            }
+            if (errorCount > 0) {
+                mainSelf.preflightSummaryLabel.stringValue = [NSString stringWithFormat:
+                    @"%ld 项严重 · %ld 项提醒 · 建议先处理",
+                    (long)errorCount, (long)warnCount];
+            } else if (warnCount > 0) {
+                mainSelf.preflightSummaryLabel.stringValue = [NSString stringWithFormat:
+                    @"%ld 项提醒 · 可以上台", (long)warnCount];
+            } else {
+                mainSelf.preflightSummaryLabel.stringValue = @"全部通过 · 可以上台";
+            }
+            [mainSelf showScrollableDetailsWithTitle:@"演出前体检"
+                                               text:[lines componentsJoinedByString:@"\n"]];
+        });
+    });
+}
+
+- (void)exportSessionProfile:(id)sender {
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.title = @"导出演出档案";
+    panel.prompt = @"导出";
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyy-MM-dd";
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"CrateFlow-演出档案-%@.crateflow.json",
+                                  [formatter stringFromDate:[NSDate date]]];
+    panel.allowedContentTypes = @[UTTypeJSON];
+    panel.canCreateDirectories = YES;
+    __weak AppDelegate *weakSelf = self;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK || !panel.URL) {
+            return;
+        }
+        AppDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *path = panel.URL.path;
+        dispatch_async(strongSelf.workerQueue, ^{
+            AppDelegate *workerSelf = weakSelf;
+            if (!workerSelf) return;
+            NSString *output = nil;
+            NSString *error = nil;
+            NSInteger code = [workerSelf runPythonScript:ProjectPath(@"profile_transfer.py")
+                                               arguments:@[@"--export", path]
+                                                  output:&output
+                                                   error:&error];
+            NSDictionary *payload = [workerSelf dictionaryFromOutput:output];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AppDelegate *mainSelf = weakSelf;
+                if (!mainSelf) return;
+                if (code != 0 || ![payload isKindOfClass:[NSDictionary class]]
+                    || ![payload[@"ok"] boolValue]) {
+                    [mainSelf showAlert:@"导出演出档案失败"
+                            informative:payload[@"error"] ?: error ?: @"未知错误"];
+                    return;
+                }
+                NSDictionary *summary = payload[@"summary"];
+                if (![summary isKindOfClass:[NSDictionary class]]) summary = @{};
+                [mainSelf showAlert:@"已导出演出档案"
+                        informative:[NSString stringWithFormat:
+                            @"%ld 场演出 · %ld 首歌 · %ld 条推荐反馈 · %ld 个能量锚点\n\n已保存到：%@",
+                            (long)[summary[@"sessions"] integerValue],
+                            (long)[summary[@"tracks"] integerValue],
+                            (long)[summary[@"feedback_pairs"] integerValue],
+                            (long)[summary[@"calibration_anchors"] integerValue],
+                            path]];
+            });
+        });
+    }];
+}
+
+- (void)importSessionProfile:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"导入演出档案";
+    panel.prompt = @"选择";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    panel.allowedContentTypes = @[UTTypeJSON];
+    __weak AppDelegate *weakSelf = self;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK || !panel.URL) {
+            return;
+        }
+        AppDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *path = panel.URL.path;
+        dispatch_async(strongSelf.workerQueue, ^{
+            AppDelegate *workerSelf = weakSelf;
+            if (!workerSelf) return;
+            NSString *output = nil;
+            NSString *error = nil;
+            NSInteger code = [workerSelf runPythonScript:ProjectPath(@"profile_transfer.py")
+                                               arguments:@[@"--preview-import", path]
+                                                  output:&output
+                                                   error:&error];
+            NSDictionary *preview = [workerSelf dictionaryFromOutput:output];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AppDelegate *mainSelf = weakSelf;
+                if (!mainSelf) return;
+                if (code != 0 || ![preview isKindOfClass:[NSDictionary class]]
+                    || ![preview[@"ok"] boolValue]) {
+                    [mainSelf showAlert:@"无法导入演出档案"
+                            informative:preview[@"error"] ?: error ?: @"未知错误"];
+                    return;
+                }
+                NSDictionary *summary = preview[@"summary"];
+                if (![summary isKindOfClass:[NSDictionary class]]) summary = @{};
+                NSDictionary *stats = preview[@"preview"];
+                if (![stats isKindOfClass:[NSDictionary class]]) stats = @{};
+                if (![stats[@"changed"] boolValue]) {
+                    [mainSelf showAlert:@"无需导入"
+                            informative:@"这台电脑已包含该演出档案中的全部记录，没有新增内容。"];
+                    return;
+                }
+                NSString *message = [NSString stringWithFormat:
+                    @"档案包含 %ld 场演出 · %ld 首歌 · %ld 条推荐反馈 · %ld 个能量锚点。\n\n"
+                    @"本次将新增 %ld 场演出、合并 %ld 条反馈、新增 %ld 个能量锚点。\n"
+                    @"导入前会自动备份当前数据。",
+                    (long)[summary[@"sessions"] integerValue],
+                    (long)[summary[@"tracks"] integerValue],
+                    (long)[summary[@"feedback_pairs"] integerValue],
+                    (long)[summary[@"calibration_anchors"] integerValue],
+                    (long)[stats[@"sessions_added"] integerValue] + (long)[stats[@"sessions_updated"] integerValue],
+                    (long)[stats[@"feedback_added"] integerValue] + (long)[stats[@"feedback_merged"] integerValue],
+                    (long)[stats[@"anchors_added"] integerValue] + (long)[stats[@"anchors_updated"] integerValue]];
+                NSAlert *alert = [[NSAlert alloc] init];
+                alert.messageText = @"导入演出档案";
+                alert.informativeText = message;
+                [alert addButtonWithTitle:@"导入"];
+                [alert addButtonWithTitle:@"取消"];
+                if (RunAlertPreservingFrontmostApplicationResponse(alert) != NSAlertFirstButtonReturn) {
+                    return;
+                }
+                dispatch_async(mainSelf.workerQueue, ^{
+                    AppDelegate *applySelf = weakSelf;
+                    if (!applySelf) return;
+                    NSString *applyOut = nil;
+                    NSString *applyErr = nil;
+                    NSInteger applyCode = [applySelf runPythonScript:ProjectPath(@"profile_transfer.py")
+                                                           arguments:@[@"--import", path]
+                                                              output:&applyOut
+                                                               error:&applyErr];
+                    NSDictionary *result = [applySelf dictionaryFromOutput:applyOut];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        AppDelegate *doneSelf = weakSelf;
+                        if (!doneSelf) return;
+                        if (applyCode != 0 || ![result isKindOfClass:[NSDictionary class]]
+                            || ![result[@"ok"] boolValue]) {
+                            [doneSelf showAlert:@"导入演出档案失败"
+                                    informative:result[@"error"] ?: applyErr ?: @"未知错误"];
+                            return;
+                        }
+                        NSDictionary *merged = result[@"summary"];
+                        if (![merged isKindOfClass:[NSDictionary class]]) merged = @{};
+                        [doneSelf showAlert:@"已导入演出档案"
+                                informative:[NSString stringWithFormat:
+                                    @"现在共有 %ld 场演出 · %ld 首歌 · %ld 条推荐反馈 · %ld 个能量锚点。",
+                                    (long)[merged[@"sessions"] integerValue],
+                                    (long)[merged[@"tracks"] integerValue],
+                                    (long)[merged[@"feedback_pairs"] integerValue],
+                                    (long)[merged[@"calibration_anchors"] integerValue]]];
+                        [doneSelf refreshRecommendationsNow:nil];
+                    });
+                });
+            });
+        });
+    }];
+}
+
 #pragma mark - USB export
 
 - (void)refreshUSBVolumes {
@@ -9015,14 +9197,19 @@ static NSView *VerticalFlexibleSpacer(void) {
         @"Serato 已打开：只把刚下载的新歌热导入目标 Crate，不碰界面、"
         @"不关闭当前会话，也不影响正在播放。\n"
         @"Serato 未打开：后台完成导入，并自动调用 Serato 自带的“分析文件”，"
-        @"再完成低 BPM 转换、变速 BeatGrid 校准和 Crate 归类；"
+        @"再完成低 BPM 转换和变速 BeatGrid 校准；新歌保留在“新歌存放”Crate，不做自动归类；"
         @"结束后自动关闭后台 Serato。\n\n"
         @"任务中心与能量校准\n"
         @"Serato 关闭时，后台会在独立进程逐首完成 Essentia 全库能量分析，可在任务中心暂停或继续。"
         @"分析结果会持久化；进入演出前重启应用即可直接复用缓存，不会加载 Essentia 模型内存。"
         @"在“我的”里可把当前选中唱盘的歌曲标为低能、中能或高能；至少标满 50 首且低、中、高三档都有样本后才会启用校准。\n\n"
         @"演出记录\n"
-        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束后可在“最近演出”中查看详情。\n\n"
+        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束后可在“最近演出”中查看详情。"
+        @"换电脑时点击“最近演出”旁的导出按钮保存演出档案，在新电脑上导入即可迁移演出记录、"
+        @"推荐反馈与能量校准；导入前会自动备份当前数据。\n\n"
+        @"演出前体检\n"
+        @"在“我的”里点击“演出前体检”，会检查缺失文件、缺少 BPM 的歌曲、低 BPM 歌曲、能量分析覆盖、"
+        @"BeatGrid 质检、新歌存放 Crate 以及待整理新歌。\n\n"
         @"权限\n"
         @"首次启动会显示带状态检查的引导页。自动点击 Serato 内置“分析文件”"
         @"需要“辅助功能”和“屏幕录制”授权；授权完成后引导会自动继续。"

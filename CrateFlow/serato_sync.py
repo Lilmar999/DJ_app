@@ -26,20 +26,10 @@ LOCAL_LOCATION_ID = 2
 CRATE_TYPE = 1
 BPM_DOUBLE_THRESHOLD = 90.0
 SERATO_ANALYSIS_READY_FLAGS = 24
-CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 NEW_IMPORT_STATE_FILE = config.STATE_DIR / "serato_new_imports.json"
 BACKGROUND_QUEUE_FILE = config.STATE_DIR / "serato_background_queue.json"
 SERATO_WRITE_LOCK_FILE = config.STATE_DIR / "serato-write.lock"
 PENDING_QUEUE_LOCK_FILE = config.STATE_DIR / "pending-serato.lock"
-CHINESE_ARTIST_OVERRIDES = {
-    "kenrobb",
-    "macoversea",
-    "macovaseas",
-    "uzzy",
-    "lilasian",
-}
-
-
 def _now() -> int:
     return int(datetime.now().timestamp())
 
@@ -168,23 +158,6 @@ def _pending_new_imports(field_name: str) -> set[str]:
         for portable_id, record in _load_new_import_state().items()
         if not record.get(field_name)
     }
-
-
-def _artist_uses_chinese_crate(artist: Any) -> bool:
-    value = str(artist or "").strip()
-    if not value:
-        return False
-
-    parts = re.split(
-        r"\s*(?:,|/|&|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*",
-        value,
-        flags=re.IGNORECASE,
-    )
-    for part in parts:
-        key = re.sub(r"[^a-z0-9]", "", part.casefold())
-        if key in CHINESE_ARTIST_OVERRIDES:
-            return True
-    return False
 
 
 def _normalized_target_bpm(
@@ -673,52 +646,6 @@ def _container_id_by_name(conn: sqlite3.Connection, name: str) -> int | None:
     return int(row[0]) if row else None
 
 
-def _child_container_id(
-    conn: sqlite3.Connection,
-    parent_name: str,
-    child_name: str,
-) -> int | None:
-    row = conn.execute(
-        """
-        SELECT child.id
-        FROM container child
-        JOIN container parent ON parent.id = child.parent_id
-        WHERE parent.name = ?
-          AND child.name = ?
-          AND child.type = ?
-        ORDER BY child.id
-        LIMIT 1
-        """,
-        (parent_name, child_name, CRATE_TYPE),
-    ).fetchone()
-    return int(row[0]) if row else None
-
-
-def _bpm_child_name(language: str, bpm: float) -> str | None:
-    if language == "chinese":
-        if 70.0 <= bpm <= 100.0:
-            return "hiphop(ch 70-100)"
-        if 100.0 < bpm <= 120.0:
-            return "hiphop(ch 101-120)"
-        if 120.0 < bpm <= 150.0:
-            return "hiphop(ch 121-150)"
-        if 150.0 < bpm <= 200.0:
-            return "hiphop(ch 151-200)"
-        return None
-
-    if 70.0 <= bpm <= 100.0:
-        return "hiphop(EN 70-100)"
-    if 100.0 < bpm <= 120.0:
-        return "hiphop(EN 101-120)"
-    if 120.0 < bpm <= 140.0:
-        return "hiphop(EN 121-140)"
-    if 140.0 < bpm <= 150.0:
-        return "hiphop(EN 141-150)"
-    if 150.0 < bpm <= 200.0:
-        return "hiphop(EN 151-200)"
-    return None
-
-
 def _update_bpm_tags_if_supported(path: Path, new_bpm: float) -> bool:
     if path.suffix.lower() not in {".mp3", ".flac"}:
         return True
@@ -727,244 +654,6 @@ def _update_bpm_tags_if_supported(path: Path, new_bpm: float) -> bool:
         return True
     except Exception:
         return False
-
-
-def organize_crates_by_language_bpm(
-    portable_ids: set[str] | None = None,
-) -> str:
-    if is_serato_running():
-        return "organize_serato_running"
-
-    pending_portable_ids = (
-        set(portable_ids)
-        if portable_ids is not None
-        else _pending_new_imports("crate_organized_at")
-    )
-    if not pending_portable_ids:
-        return "nothing_to_organize"
-
-    root_conn = sqlite3.connect(config.SERATO_ROOT_DB)
-    master_conn = sqlite3.connect(config.SERATO_MASTER_DB)
-    try:
-        _register_master_functions(master_conn)
-
-        child_names = [
-            "hiphop(EN 70-100)",
-            "hiphop(EN 101-120)",
-            "hiphop(EN 121-140)",
-            "hiphop(EN 141-150)",
-            "hiphop(EN 151-200)",
-            "hiphop(ch 70-100)",
-            "hiphop(ch 101-120)",
-            "hiphop(ch 121-150)",
-            "hiphop(ch 151-200)",
-        ]
-        targets: dict[str, tuple[int, int]] = {}
-        for child_name in child_names:
-            parent_name = "hiphop中文" if "(ch " in child_name else "hiphopEN"
-            master_id = _child_container_id(master_conn, parent_name, child_name)
-            root_id = _child_container_id(root_conn, parent_name, child_name)
-            if master_id is None or root_id is None:
-                return "organize_missing_target"
-            targets[child_name] = (master_id, root_id)
-
-        rows = master_conn.execute(
-            """
-            SELECT DISTINCT a.id, a.portable_id, a.name, a.artist, a.bpm
-            FROM asset a
-            JOIN container_asset ca ON ca.asset_id = a.id
-            JOIN location_container lc ON lc.id = ca.location_container_id
-            JOIN container c ON c.id = lc.container_id
-            WHERE a.location_id = ?
-              AND c.type = ?
-              AND c.name = ?
-              AND c.parent_id = ?
-            """,
-            (
-                LOCAL_LOCATION_ID,
-                CRATE_TYPE,
-                config.SERATO_CRATE_NAME,
-                MASTER_LIBRARY_CONTAINER_ID,
-            ),
-        ).fetchall()
-        if not rows:
-            return "nothing_to_organize"
-
-        operations: list[tuple[int, str, str]] = []
-        skipped = 0
-        for master_asset_id, portable_id, name, artist, bpm in rows:
-            portable_id = str(portable_id or "")
-            if portable_id not in pending_portable_ids:
-                continue
-
-            file_path = Path("/") / portable_id.lstrip("/")
-            root_row = root_conn.execute(
-                "SELECT bpm FROM asset WHERE portable_id = ? LIMIT 1",
-                (portable_id,),
-            ).fetchone()
-            root_bpm = float(root_row[0] or 0) if root_row else 0.0
-            try:
-                embedded_bpms = bpm_tags.read_embedded_bpms(file_path)
-            except Exception:
-                embedded_bpms = []
-
-            target_bpm = _normalized_target_bpm(
-                bpm,
-                root_bpm,
-                embedded_bpms,
-            )
-            if target_bpm is None:
-                skipped += 1
-                continue
-
-            language = (
-                "chinese"
-                if _artist_uses_chinese_crate(artist)
-                or CJK_RE.search(f"{name or ''} {artist or ''}")
-                else "english"
-            )
-            child_name = _bpm_child_name(language, target_bpm)
-            if child_name is None:
-                skipped += 1
-                continue
-
-            operations.append(
-                (int(master_asset_id), portable_id, child_name)
-            )
-
-        if not operations:
-            return "nothing_to_organize"
-
-        backup_databases()
-        root_conn.execute("BEGIN IMMEDIATE")
-        master_conn.execute("BEGIN IMMEDIATE")
-        root_revision = _root_revision(root_conn)
-
-        organized = 0
-        duplicates = 0
-        processed_portable_ids: set[str] = set()
-
-        for master_asset_id, portable_id, child_name in operations:
-            target_master_id, target_root_id = targets[child_name]
-            root_asset_id = _root_asset_by_portable(root_conn, portable_id)
-            if root_asset_id is None:
-                skipped += 1
-                continue
-
-            root_space_asset_id = _root_space_asset_id(root_conn, root_asset_id)
-            master_space_asset_id = _master_space_asset_id(
-                master_conn, int(master_asset_id)
-            )
-            location_container_id = _master_location_container_id(
-                master_conn, target_master_id, target_root_id
-            )
-
-            root_exists = root_conn.execute(
-                """
-                SELECT id
-                FROM container_asset
-                WHERE container_id = ? AND space_asset_id = ?
-                LIMIT 1
-                """,
-                (target_root_id, root_space_asset_id),
-            ).fetchone()
-            master_exists = master_conn.execute(
-                """
-                SELECT id
-                FROM container_asset
-                WHERE location_container_id = ? AND space_asset_id = ?
-                LIMIT 1
-                """,
-                (location_container_id, master_space_asset_id),
-            ).fetchone()
-            if root_exists and master_exists:
-                duplicates += 1
-                processed_portable_ids.add(portable_id)
-                continue
-
-            root_container_asset_id = (
-                int(root_exists[0])
-                if root_exists
-                else _root_container_asset_id(
-                    root_conn,
-                    root_revision,
-                    target_root_id,
-                    root_space_asset_id,
-                )
-            )
-            if master_exists and not root_exists:
-                master_conn.execute(
-                    """
-                    UPDATE container_asset
-                    SET external_container_asset_id = ?
-                    WHERE id = ?
-                    """,
-                    (root_container_asset_id, int(master_exists[0])),
-                )
-            elif not master_exists:
-                _master_container_asset_id(
-                    master_conn,
-                    int(master_asset_id),
-                    location_container_id,
-                    master_space_asset_id,
-                    root_container_asset_id,
-                )
-            for sibling_name, (
-                sibling_master_id,
-                sibling_root_id,
-            ) in targets.items():
-                if sibling_name == child_name:
-                    continue
-                root_conn.execute(
-                    """
-                    DELETE FROM container_asset
-                    WHERE container_id = ? AND space_asset_id = ?
-                    """,
-                    (sibling_root_id, root_space_asset_id),
-                )
-                master_conn.execute(
-                    """
-                    DELETE FROM container_asset
-                    WHERE location_container_id IN (
-                        SELECT id
-                        FROM location_container
-                        WHERE container_id = ? AND location_id = ?
-                    )
-                      AND space_asset_id = ?
-                    """,
-                    (
-                        sibling_master_id,
-                        LOCAL_LOCATION_ID,
-                        master_space_asset_id,
-                    ),
-                )
-            organized += 1
-            processed_portable_ids.add(portable_id)
-
-        if organized:
-            _bump_location_revision(master_conn)
-            _sync_root_revision(root_conn, master_conn)
-
-        root_conn.commit()
-        master_conn.commit()
-        _mark_new_import_processed(
-            processed_portable_ids,
-            "crate_organized_at",
-        )
-        return (
-            f"organized_{organized}_duplicates_{duplicates}_skipped_{skipped}"
-        )
-    except sqlite3.OperationalError:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "organize_locked"
-    except Exception:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "organize_failed"
-    finally:
-        root_conn.close()
-        master_conn.close()
 
 
 def _add_one_track(track: dict[str, Any]) -> None:
@@ -1485,379 +1174,6 @@ def double_low_bpm_in_new_crate(
         master_conn.close()
 
 
-def double_low_bpm_in_crate_trees(
-    parent_names: list[str],
-    threshold: float = BPM_DOUBLE_THRESHOLD,
-) -> str:
-    if is_serato_running():
-        return "bpm_fix_serato_running"
-
-    root_conn = sqlite3.connect(config.SERATO_ROOT_DB)
-    master_conn = sqlite3.connect(config.SERATO_MASTER_DB)
-    try:
-        placeholders = ", ".join("?" for _ in parent_names)
-        query = f"""
-            WITH RECURSIVE tree(id) AS (
-                SELECT id
-                FROM container
-                WHERE name IN ({placeholders}) AND type = ?
-                UNION ALL
-                SELECT child.id
-                FROM container child
-                JOIN tree parent ON child.parent_id = parent.id
-            )
-            SELECT DISTINCT a.id, a.portable_id, a.bpm, a.file_name
-            FROM asset a
-            JOIN container_asset ca ON ca.asset_id = a.id
-            JOIN location_container lc ON lc.id = ca.location_container_id
-            JOIN container c ON c.id = lc.container_id
-            WHERE a.location_id = ?
-              AND c.id IN (SELECT id FROM tree)
-        """
-        parameters: list[Any] = [
-            *parent_names,
-            CRATE_TYPE,
-            LOCAL_LOCATION_ID,
-        ]
-        rows = master_conn.execute(query, parameters).fetchall()
-
-        updates: list[tuple[int, int | None, float, str, str]] = []
-        for master_id, portable_id, master_bpm, file_name in rows:
-            file_path = Path("/") / str(portable_id or "").lstrip("/")
-            root_row = root_conn.execute(
-                "SELECT id, bpm FROM asset WHERE portable_id = ? LIMIT 1",
-                (portable_id,),
-            ).fetchone()
-            root_id = int(root_row[0]) if root_row else None
-            root_bpm = float(root_row[1] or 0) if root_row else 0.0
-            master_bpm_value = float(master_bpm or 0)
-            try:
-                embedded_bpms = bpm_tags.read_embedded_bpms(file_path)
-            except Exception:
-                embedded_bpms = []
-
-            known_values = [
-                value
-                for value in (master_bpm_value, root_bpm, *embedded_bpms)
-                if value > 0
-            ]
-            if not known_values:
-                continue
-
-            low_bpm = min(known_values)
-            high_bpm = max(known_values)
-            ratio = high_bpm / low_bpm if low_bpm > 0 else 0
-            if 1.8 <= ratio <= 2.2:
-                target_bpm = high_bpm
-            elif low_bpm <= threshold:
-                target_bpm = low_bpm * 2.0
-            else:
-                continue
-
-            updates.append(
-                (
-                    int(master_id),
-                    root_id,
-                    round(target_bpm, 2),
-                    str(file_name or ""),
-                    str(portable_id or ""),
-                )
-            )
-
-        if not updates:
-            return "nothing_to_fix"
-
-        backup_databases()
-        tag_updates: list[tuple[int, int | None, float]] = []
-        for master_id, root_id, new_bpm, _file_name, portable_id in updates:
-            file_path = Path("/") / portable_id.lstrip("/")
-            if not _update_bpm_tags_if_supported(file_path, new_bpm):
-                continue
-            tag_updates.append((master_id, root_id, new_bpm))
-
-        if not tag_updates:
-            return "bpm_fix_file_failed"
-
-        root_conn.execute("BEGIN IMMEDIATE")
-        master_conn.execute("BEGIN IMMEDIATE")
-
-        revision_row = master_conn.execute(
-            "SELECT revision FROM location WHERE id = ?",
-            (LOCAL_LOCATION_ID,),
-        ).fetchone()
-        revision = int(revision_row[0]) if revision_row else 0
-        fixed = 0
-
-        for master_id, root_id, new_bpm in tag_updates:
-            master_conn.execute(
-                "UPDATE asset SET bpm = ? WHERE id = ?",
-                (new_bpm, master_id),
-            )
-            if root_id is not None:
-                root_conn.execute(
-                    "UPDATE asset SET bpm = ?, revision = ? WHERE id = ?",
-                    (new_bpm, revision, root_id),
-                )
-            fixed += 1
-
-        master_conn.execute(
-            "UPDATE location SET revision = ? WHERE id = ?",
-            (revision + 1, LOCAL_LOCATION_ID),
-        )
-        root_conn.execute(
-            "UPDATE serato SET revision = ?",
-            (revision + 1,),
-        )
-
-        root_conn.commit()
-        master_conn.commit()
-        return f"bpm_fixed_{fixed}"
-    except sqlite3.OperationalError:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "bpm_fix_locked"
-    except Exception:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "bpm_fix_failed"
-    finally:
-        root_conn.close()
-        master_conn.close()
-
-
-def move_low_bpm_from_70100_crates(
-    threshold: float = 90.0,
-) -> str:
-    if is_serato_running():
-        return "move_serato_running"
-
-    root_conn = sqlite3.connect(config.SERATO_ROOT_DB)
-    master_conn = sqlite3.connect(config.SERATO_MASTER_DB)
-    try:
-        _register_master_functions(master_conn)
-
-        child_names = [
-            "hiphop(EN 70-100)",
-            "hiphop(EN 101-120)",
-            "hiphop(EN 121-140)",
-            "hiphop(EN 141-150)",
-            "hiphop(EN 151-200)",
-            "hiphop(ch 70-100)",
-            "hiphop(ch 101-120)",
-            "hiphop(ch 121-150)",
-            "hiphop(ch 151-200)",
-        ]
-        targets: dict[str, tuple[int, int]] = {}
-        for child_name in child_names:
-            parent_name = "hiphop中文" if "(ch " in child_name else "hiphopEN"
-            master_id = _child_container_id(master_conn, parent_name, child_name)
-            root_id = _child_container_id(root_conn, parent_name, child_name)
-            if master_id is None or root_id is None:
-                return "move_missing_target"
-            targets[child_name] = (master_id, root_id)
-
-        sources = [
-            ("english", "hiphop(EN 70-100)"),
-            ("chinese", "hiphop(ch 70-100)"),
-        ]
-        candidates: dict[int, tuple[str, str, str, float, str]] = {}
-        source_links: dict[int, tuple[int, int]] = {}
-
-        for language, source_name in sources:
-            source_master_id = targets[source_name][0]
-            source_root_id = targets[source_name][1]
-            source_master_lc = _master_location_container_id(
-                master_conn, source_master_id, source_root_id
-            )
-            rows = master_conn.execute(
-                """
-                SELECT DISTINCT a.id, a.portable_id, a.name, a.artist, a.bpm, a.file_name
-                FROM asset a
-                JOIN container_asset ca ON ca.asset_id = a.id
-                WHERE ca.location_container_id = ?
-                """,
-                (source_master_lc,),
-            ).fetchall()
-            for master_id, portable_id, name, artist, bpm, file_name in rows:
-                candidates[int(master_id)] = (
-                    language,
-                    str(portable_id or ""),
-                    str(file_name or name or ""),
-                    float(bpm or 0),
-                    str(artist or ""),
-                )
-                source_links[int(master_id)] = (source_master_lc, source_root_id)
-
-        updates: list[tuple[int, int, str, float, int, int]] = []
-        for master_id, (language, portable_id, _display_name, master_bpm, _artist) in candidates.items():
-            file_path = Path("/") / portable_id.lstrip("/")
-            root_row = root_conn.execute(
-                "SELECT id, bpm FROM asset WHERE portable_id = ? LIMIT 1",
-                (portable_id,),
-            ).fetchone()
-            if root_row is None:
-                continue
-            root_id = int(root_row[0])
-            root_bpm = float(root_row[1] or 0)
-            try:
-                embedded_bpms = bpm_tags.read_embedded_bpms(file_path)
-            except Exception:
-                embedded_bpms = []
-
-            values = [
-                value
-                for value in (master_bpm, root_bpm, *embedded_bpms)
-                if value > 0
-            ]
-            if not values:
-                continue
-
-            low_bpm = min(values)
-            high_bpm = max(values)
-            ratio = high_bpm / low_bpm if low_bpm > 0 else 0
-            if 1.8 <= ratio <= 2.2:
-                target_bpm = high_bpm
-            elif low_bpm <= threshold:
-                target_bpm = low_bpm * 2.0
-            else:
-                target_bpm = low_bpm
-
-            target_bpm = round(target_bpm, 2)
-            target_name = _bpm_child_name(language, target_bpm)
-            if target_name is None or target_name == sources[0][1] or target_name == sources[1][1]:
-                continue
-
-            target_master_id, target_root_id = targets[target_name]
-            updates.append(
-                (
-                    master_id,
-                    root_id,
-                    portable_id,
-                    target_bpm,
-                    target_master_id,
-                    target_root_id,
-                )
-            )
-
-        if not updates:
-            return "nothing_to_move"
-
-        backup_databases()
-        moved_files: list[tuple[int, int, str, float, int, int]] = []
-        for update in updates:
-            _master_id, _root_id, portable_id, target_bpm, _tm, _tr = update
-            file_path = Path("/") / portable_id.lstrip("/")
-            if not _update_bpm_tags_if_supported(file_path, target_bpm):
-                continue
-            moved_files.append(update)
-
-        if not moved_files:
-            return "move_file_failed"
-
-        root_conn.execute("BEGIN IMMEDIATE")
-        master_conn.execute("BEGIN IMMEDIATE")
-        root_revision = _root_revision(root_conn)
-
-        moved = 0
-        for master_id, root_id, _portable_id, target_bpm, target_master_id, target_root_id in moved_files:
-            source_master_lc, source_root_id = source_links[master_id]
-            root_space_asset_id = _root_space_asset_id(root_conn, root_id)
-            master_space_asset_id = _master_space_asset_id(master_conn, master_id)
-            target_master_lc = _master_location_container_id(
-                master_conn, target_master_id, target_root_id
-            )
-
-            root_target = root_conn.execute(
-                """
-                SELECT id
-                FROM container_asset
-                WHERE container_id = ? AND space_asset_id = ?
-                LIMIT 1
-                """,
-                (target_root_id, root_space_asset_id),
-            ).fetchone()
-            root_target_id = (
-                int(root_target[0])
-                if root_target
-                else _root_container_asset_id(
-                    root_conn,
-                    root_revision,
-                    target_root_id,
-                    root_space_asset_id,
-                )
-            )
-
-            master_target = master_conn.execute(
-                """
-                SELECT id
-                FROM container_asset
-                WHERE location_container_id = ? AND space_asset_id = ?
-                LIMIT 1
-                """,
-                (target_master_lc, master_space_asset_id),
-            ).fetchone()
-            if master_target:
-                master_conn.execute(
-                    """
-                    UPDATE container_asset
-                    SET external_container_asset_id = ?
-                    WHERE id = ?
-                    """,
-                    (root_target_id, int(master_target[0])),
-                )
-            else:
-                _master_container_asset_id(
-                    master_conn,
-                    master_id,
-                    target_master_lc,
-                    master_space_asset_id,
-                    root_target_id,
-                )
-
-            root_conn.execute(
-                """
-                DELETE FROM container_asset
-                WHERE container_id = ? AND space_asset_id = ?
-                """,
-                (source_root_id, root_space_asset_id),
-            )
-            master_conn.execute(
-                """
-                DELETE FROM container_asset
-                WHERE location_container_id = ? AND space_asset_id = ?
-                """,
-                (source_master_lc, master_space_asset_id),
-            )
-            master_conn.execute(
-                "UPDATE asset SET bpm = ? WHERE id = ?",
-                (target_bpm, master_id),
-            )
-            root_conn.execute(
-                "UPDATE asset SET bpm = ?, revision = ? WHERE id = ?",
-                (target_bpm, root_revision, root_id),
-            )
-            moved += 1
-
-        if moved:
-            _bump_location_revision(master_conn)
-            _sync_root_revision(root_conn, master_conn)
-
-        root_conn.commit()
-        master_conn.commit()
-        return f"moved_{moved}"
-    except sqlite3.OperationalError:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "move_locked"
-    except Exception:
-        root_conn.rollback()
-        master_conn.rollback()
-        return "move_failed"
-    finally:
-        root_conn.close()
-        master_conn.close()
-
-
 def pending_sync_count() -> int:
     pending = _load_json(config.PENDING_SERATO_FILE)
     return len(pending) if isinstance(pending, list) else 0
@@ -1916,7 +1232,6 @@ def auto_pipeline_status(serato_running: bool | None = None) -> dict[str, Any]:
     pending_sync = pending_sync_count()
     state = _load_new_import_state()
     pending_analysis = 0
-    pending_crate = 0
     unanalyzed = 0
     analyzed = 0
     staging_exists = False
@@ -1937,8 +1252,6 @@ def auto_pipeline_status(serato_running: bool | None = None) -> dict[str, Any]:
                         analyzed += 1
                     else:
                         unanalyzed += 1
-                if not record.get("crate_organized_at"):
-                    pending_crate += 1
 
             staging_id = _staging_container_id(conn, MASTER_LIBRARY_CONTAINER_ID)
             if staging_id is not None:
@@ -1963,7 +1276,6 @@ def auto_pipeline_status(serato_running: bool | None = None) -> dict[str, Any]:
         "serato_running": running,
         "pending_sync": pending_sync,
         "pending_analysis": pending_analysis,
-        "pending_crate": pending_crate,
         "unanalyzed": unanalyzed,
         "analyzed": analyzed,
         "staging_exists": staging_exists,
@@ -2165,7 +1477,7 @@ def _reconcile_unresolved_new_imports_unlocked() -> int:
     conn = sqlite3.connect(config.SERATO_MASTER_DB)
     try:
         for portable_id, record in state.items():
-            if record.get("bpm_processed_at") and record.get("crate_organized_at"):
+            if record.get("bpm_processed_at"):
                 continue
             row = conn.execute(
                 """
@@ -2180,21 +1492,9 @@ def _reconcile_unresolved_new_imports_unlocked() -> int:
                 continue
             bpm = float(row[0] or 0)
             analysis_flags = int(row[1] or 0)
-            if (
-                not record.get("bpm_processed_at")
-                and analysis_flags != 0
-                and bpm <= 0
-            ):
+            if analysis_flags != 0 and bpm <= 0:
                 record["bpm_processed_at"] = timestamp
                 record["bpm_unresolved"] = True
-                changed += 1
-            if (
-                record.get("bpm_processed_at")
-                and not record.get("crate_organized_at")
-                and (bpm <= 0 or bpm < 70 or bpm > 200)
-            ):
-                record["crate_organized_at"] = timestamp
-                record["crate_unclassified"] = True
                 changed += 1
     finally:
         conn.close()
@@ -2228,10 +1528,10 @@ def auto_stage_pending() -> dict[str, Any]:
 
 
 def auto_finish_pending() -> dict[str, Any]:
-    """Normalize BPM, align BeatGrids, classify tracks, and remove staging."""
+    """Normalize BPM, align BeatGrids, and remove staging."""
     if is_serato_running():
         return {"ok": False, "reason": "serato_running"}
-    pending_ids = _pending_new_imports("crate_organized_at")
+    pending_ids = _pending_new_imports("bpm_processed_at")
     with serato_write_lock():
         bpm_result = double_low_bpm_in_new_crate()
     if bpm_result in {
@@ -2258,7 +1558,7 @@ def auto_finish_pending() -> dict[str, Any]:
             "beatgrid_result": beatgrid_result,
         }
     with serato_write_lock():
-        crate_result = organize_crates_by_language_bpm()
+        _mark_new_import_processed(pending_ids, "bpm_processed_at")
         staging_removed = _remove_staging_crate_unlocked()
         reconciled = _reconcile_unresolved_new_imports_unlocked()
     status = auto_pipeline_status(serato_running=False)
@@ -2266,7 +1566,6 @@ def auto_finish_pending() -> dict[str, Any]:
         {
             "bpm_result": bpm_result,
             "beatgrid_result": beatgrid_result,
-            "crate_result": crate_result,
             "staging_removed": staging_removed,
             "reconciled": reconciled,
         }
@@ -2283,99 +1582,6 @@ def _pending_tracks() -> list[dict[str, Any]]:
         for item in pending
         if isinstance(item, dict) and item.get("file_path")
     ]
-
-
-def _ui_crate_inventory(conn: sqlite3.Connection) -> dict[str, Any]:
-    parent_rows = conn.execute(
-        """
-        SELECT id, name, expanded
-        FROM container
-        WHERE parent_id = ? AND type = ?
-        """,
-        (MASTER_LIBRARY_CONTAINER_ID, CRATE_TYPE),
-    ).fetchall()
-    parent_expanded = {
-        str(name): bool(expanded)
-        for _cid, name, expanded in parent_rows
-    }
-    new_crate_row = conn.execute(
-        """
-        SELECT id
-        FROM container
-        WHERE parent_id = ? AND name = ? AND type = ?
-        ORDER BY id
-        LIMIT 1
-        """,
-        (
-            MASTER_LIBRARY_CONTAINER_ID,
-            config.SERATO_CRATE_NAME,
-            CRATE_TYPE,
-        ),
-    ).fetchone()
-    new_crate_id = int(new_crate_row[0]) if new_crate_row else None
-
-    target_rows = conn.execute(
-        """
-        SELECT c.id, c.name, p.name
-        FROM container c
-        JOIN container p ON p.id = c.parent_id
-        JOIN location_container lc
-          ON lc.container_id = c.id AND lc.location_id = ?
-        WHERE c.type = ?
-          AND p.parent_id = ?
-          AND p.name IN ('hiphop\u4e2d\u6587', 'hiphopEN')
-        ORDER BY c.id
-        """,
-        (LOCAL_LOCATION_ID, CRATE_TYPE, MASTER_LIBRARY_CONTAINER_ID),
-    ).fetchall()
-    targets: dict[str, dict[str, Any]] = {}
-    for container_id, name, parent_name in target_rows:
-        targets[str(name)] = {
-            "id": int(container_id),
-            "parent": str(parent_name),
-            "parent_expanded": bool(parent_expanded.get(str(parent_name), True)),
-        }
-
-    all_ids = [
-        *([new_crate_id] if new_crate_id is not None else []),
-        *(int(item["id"]) for item in targets.values()),
-    ]
-    members: dict[int, set[str]] = {cid: set() for cid in all_ids}
-    if all_ids:
-        placeholders = ", ".join("?" for _ in all_ids)
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT a.portable_id, lc.container_id
-            FROM container_asset ca
-            JOIN location_container lc ON lc.id = ca.location_container_id
-            JOIN asset a ON a.id = ca.asset_id
-            WHERE lc.location_id = ?
-              AND lc.container_id IN ({placeholders})
-            """,
-            (LOCAL_LOCATION_ID, *all_ids),
-        ).fetchall()
-        for portable_id, container_id in rows:
-            members.setdefault(int(container_id), set()).add(
-                str(portable_id or "")
-            )
-    return {
-        "new_crate_id": new_crate_id,
-        "targets": targets,
-        "members": members,
-        "crate_ui": {
-            config.SERATO_CRATE_NAME: {
-                "parent": "",
-                "parent_expanded": True,
-            },
-            **{
-                name: {
-                    "parent": info["parent"],
-                    "parent_expanded": info["parent_expanded"],
-                }
-                for name, info in targets.items()
-            },
-        },
-    }
 
 
 def _ui_local_assets(conn: sqlite3.Connection) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
@@ -2423,6 +1629,34 @@ def _find_ui_asset(
     return None
 
 
+def _new_crate_id(conn: sqlite3.Connection) -> int | None:
+    row = conn.execute(
+        """
+        SELECT id
+        FROM container
+        WHERE parent_id = ? AND name = ? AND type = ?
+        ORDER BY id
+        LIMIT 1
+        """,
+        (MASTER_LIBRARY_CONTAINER_ID, config.SERATO_CRATE_NAME, CRATE_TYPE),
+    ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _new_crate_members(conn: sqlite3.Connection, crate_id: int) -> set[str]:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT a.portable_id
+        FROM container_asset ca
+        JOIN location_container lc ON lc.id = ca.location_container_id
+        JOIN asset a ON a.id = ca.asset_id
+        WHERE lc.location_id = ? AND lc.container_id = ?
+        """,
+        (LOCAL_LOCATION_ID, crate_id),
+    ).fetchall()
+    return {str(row[0]) for row in rows if row[0]}
+
+
 def ui_pipeline_snapshot() -> dict[str, Any]:
     """Read-only plan for the open-Serato UI workflow.
 
@@ -2434,12 +1668,6 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
     pending = _pending_tracks()
     state = _load_new_import_state()
     items_by_pid: dict[str, dict[str, Any]] = {}
-    crate_ui: dict[str, dict[str, Any]] = {
-        config.SERATO_CRATE_NAME: {
-            "parent": "",
-            "parent_expanded": True,
-        }
-    }
 
     try:
         conn = sqlite3.connect(
@@ -2448,24 +1676,18 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
             timeout=2,
         )
         try:
-            inventory = _ui_crate_inventory(conn)
             by_portable, by_name = _ui_local_assets(conn)
-            new_crate_id = inventory["new_crate_id"]
+            crate_id = _new_crate_id(conn)
             new_members = (
-                inventory["members"].get(new_crate_id, set())
-                if new_crate_id is not None
+                _new_crate_members(conn, crate_id)
+                if crate_id is not None
                 else set()
             )
-            targets = inventory["targets"]
-            members = inventory["members"]
-            crate_ui.update(inventory["crate_ui"])
         finally:
             conn.close()
     except sqlite3.Error:
         by_portable, by_name = {}, {}
         new_members = set()
-        targets = {}
-        members = {}
 
     pending_by_pid: dict[str, dict[str, Any]] = {}
     for track in pending:
@@ -2476,13 +1698,9 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
         pending_by_pid[portable_id] = track
 
     candidate_pids = set(pending_by_pid)
-    new_member_pids = {
-        pid
-        for pid in new_members
-        if pid
-    }
+    new_member_pids = {pid for pid in new_members if pid}
     for portable_id, record in state.items():
-        if record.get("bpm_processed_at") and record.get("crate_organized_at"):
+        if record.get("bpm_processed_at"):
             continue
         if portable_id in new_member_pids:
             candidate_pids.add(portable_id)
@@ -2509,35 +1727,13 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
         bpm = float(asset["bpm"]) if asset else 0.0
         needs_bpm_fix = bool(analyzed and 0 < bpm <= BPM_DOUBLE_THRESHOLD)
         target_bpm = 0.0
-        target_crate: str | None = None
-        in_target_crate = False
         unresolved = False
-        unclassified = False
         if analyzed:
             if bpm > 0:
                 target_bpm = round(
                     bpm * 2.0 if bpm <= BPM_DOUBLE_THRESHOLD else bpm,
                     2,
                 )
-                language = (
-                    "chinese"
-                    if _artist_uses_chinese_crate(asset["artist"])
-                    or CJK_RE.search(
-                        f"{asset['name']} {asset['artist']}"
-                    )
-                    else "english"
-                )
-                candidate_crate = _bpm_child_name(
-                    language, target_bpm
-                )
-                if candidate_crate in targets:
-                    target_crate = candidate_crate
-                    target_id = int(targets[candidate_crate]["id"])
-                    in_target_crate = (
-                        db_portable_id in members.get(target_id, set())
-                    )
-                else:
-                    unclassified = True
             else:
                 unresolved = True
 
@@ -2554,10 +1750,7 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
             "bpm": round(bpm, 2),
             "target_bpm": target_bpm,
             "needs_bpm_fix": needs_bpm_fix,
-            "target_crate": target_crate,
-            "in_target_crate": in_target_crate,
             "unresolved": unresolved,
-            "unclassified": unclassified,
         }
         items_by_pid[portable_id] = item
 
@@ -2576,46 +1769,13 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
         for item in items
         if item["analyzed"] and item["needs_bpm_fix"]
     ]
-    pending_groups = [
-        item
-        for item in items
-        if item["analyzed"]
-        and item["target_crate"]
-        and not item["needs_bpm_fix"]
-        and not item["in_target_crate"]
-    ]
-    groups_map: dict[str, list[dict[str, Any]]] = {}
-    for item in pending_groups:
-        groups_map.setdefault(str(item["target_crate"]), []).append(item)
-    groups = [
-        {
-            "crate": crate_name,
-            "parent": crate_ui.get(crate_name, {}).get("parent", ""),
-            "parent_expanded": bool(
-                crate_ui.get(crate_name, {}).get(
-                    "parent_expanded", True
-                )
-            ),
-            "items": group_items,
-            "file_paths": [
-                item["file_path"] for item in group_items
-            ],
-        }
-        for crate_name, group_items in sorted(groups_map.items())
-    ]
     unresolved = [
         item for item in items if item["analyzed"] and item["unresolved"]
-    ]
-    unclassified = [
-        item
-        for item in items
-        if item["analyzed"] and item["unclassified"]
     ]
     complete = not (
         import_needed
         or analysis_needed
         or bpm_fix_needed
-        or pending_groups
     )
 
     return {
@@ -2626,16 +1786,10 @@ def ui_pipeline_snapshot() -> dict[str, Any]:
         "import_needed_count": len(import_needed),
         "analysis_needed_count": len(analysis_needed),
         "bpm_fix_needed_count": len(bpm_fix_needed),
-        "crate_needed_count": len(pending_groups),
-        "groups": groups,
         "unresolved": [
             item["portable_id"] for item in unresolved
         ],
-        "unclassified": [
-            item["portable_id"] for item in unclassified
-        ],
         "complete": complete,
-        "crate_ui": crate_ui,
     }
 
 
@@ -2711,11 +1865,9 @@ def ui_prepare_bpm_tags() -> dict[str, Any]:
 def acknowledge_ui_batch(
     items: list[dict[str, Any]],
     unresolved_ids: list[str] | None = None,
-    unclassified_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Clear the UI-handled queue and mark state without writing Serato DBs."""
     unresolved = set(unresolved_ids or [])
-    unclassified = set(unclassified_ids or [])
     handled_pids: set[str] = set()
     handled_paths: set[str] = set()
     for item in items:
@@ -2750,11 +1902,8 @@ def acknowledge_ui_batch(
             record.setdefault("imported_at", timestamp)
             record["imported_via_ui_at"] = timestamp
             record["bpm_processed_at"] = timestamp
-            record["crate_organized_at"] = timestamp
             if portable_id in unresolved:
                 record["bpm_unresolved"] = True
-            if portable_id in unclassified:
-                record["crate_unclassified"] = True
         _save_new_import_state(state)
 
     return {
@@ -3214,7 +2363,7 @@ def refine_variable_beatgrids_for_ids(
 def finalize_background_imports(
     portable_ids: set[str],
 ) -> dict[str, Any]:
-    """Run low-BPM correction and Crate classification for one closed batch."""
+    """Run low-BPM correction and BeatGrid calibration for one closed batch."""
     if not portable_ids:
         return {
             "ok": True,
@@ -3224,7 +2373,6 @@ def finalize_background_imports(
                 "invoked": False,
                 "reason": "nothing_to_repair",
             },
-            "crate_result": "nothing_to_organize",
             "unresolved": [],
         }
     if is_serato_running():
@@ -3266,7 +2414,6 @@ def finalize_background_imports(
                 "ok": False,
                 "reason": "bpm_write_failed",
                 "bpm_result": bpm_result,
-                "crate_result": "nothing_to_organize",
             }
 
     beatgrid_result = repair_beatgrids_for_ids(portable_ids)
@@ -3293,53 +2440,18 @@ def finalize_background_imports(
     with serato_write_lock():
         if is_serato_running():
             return {"ok": False, "reason": "serato_running"}
-        crate_result = (
-            organize_crates_by_language_bpm(portable_ids=valid_bpm_ids)
-            if valid_bpm_ids
-            else "nothing_to_organize"
-        )
-        if crate_result in {
-            "organize_locked",
-            "organize_failed",
-            "organize_missing_target",
-        }:
-            return {
-                "ok": False,
-                "reason": "crate_write_failed",
-                "bpm_result": bpm_result,
-                "crate_result": crate_result,
-            }
-
         state = _load_new_import_state()
         timestamp = _now()
         changed = False
         for portable_id in portable_ids:
             record = state.setdefault(portable_id, {})
             record.setdefault("imported_at", timestamp)
-            if portable_id in unresolved_ids:
-                if not record.get("bpm_processed_at"):
-                    record["bpm_processed_at"] = timestamp
-                    changed = True
-                if not record.get("bpm_unresolved"):
-                    record["bpm_unresolved"] = True
-                    changed = True
-                if not record.get("crate_organized_at"):
-                    record["crate_organized_at"] = timestamp
-                    changed = True
-                if not record.get("crate_unclassified"):
-                    record["crate_unclassified"] = True
-                    changed = True
-            else:
-                if not record.get("bpm_processed_at"):
-                    record["bpm_processed_at"] = timestamp
-                    changed = True
-                if not record.get("crate_organized_at"):
-                    row = post_analysis.get(portable_id, {})
-                    bpm = float(row.get("bpm") or 0)
-                    if bpm < 70.0 or bpm > 200.0:
-                        record["crate_unclassified"] = True
-                    record["crate_organized_at"] = timestamp
-                    changed = True
+            if not record.get("bpm_processed_at"):
+                record["bpm_processed_at"] = timestamp
+                changed = True
+            if portable_id in unresolved_ids and not record.get("bpm_unresolved"):
+                record["bpm_unresolved"] = True
+                changed = True
         if changed:
             _save_new_import_state(state)
 
@@ -3347,7 +2459,6 @@ def finalize_background_imports(
         "ok": True,
         "bpm_result": bpm_result,
         "beatgrid_result": beatgrid_result,
-        "crate_result": crate_result,
         "unresolved": sorted(unresolved_ids),
         "processed": sorted(portable_ids),
     }

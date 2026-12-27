@@ -41,7 +41,6 @@ def main() -> int:
             result = serato_sync.acknowledge_ui_batch(
                 payload.get("items", []),
                 payload.get("unresolved", []),
-                payload.get("unclassified", []),
             )
             result["snapshot"] = serato_sync.ui_pipeline_snapshot()
             _emit(result)

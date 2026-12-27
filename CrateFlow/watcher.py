@@ -334,7 +334,7 @@ def _run_serato_round() -> bool:
                     f"\u5df2\u70ed\u5bfc\u5165 {len(imported)} \u9996\uff0c"
                     "\u5f53\u524d Serato \u4f1a\u8bdd\u4e0d\u53d7\u5f71\u54cd\uff1b"
                     "\u5173\u95ed Serato \u540e\u4f1a\u81ea\u52a8\u8865\u9f50"
-                    "\u5206\u6790\u3001BPM \u548c Crate"
+                    "\u5206\u6790\u3001BPM \u548c BeatGrid"
                 )
                 _write_background_status(
                     "imported_open",
@@ -474,7 +474,7 @@ def _run_serato_round() -> bool:
         "finishing",
         "\u6b63\u5728\u6821\u51c6 BPM \u548c BeatGrid",
         f"\u5df2\u7531 Serato \u5206\u6790 {len(complete)} \u9996\uff0c"
-        "\u6b63\u5728\u540e\u53f0\u590d\u6838\u8282\u62cd\u3001BPM \u5e76\u5f52\u7c7b Crate",
+        "\u6b63\u5728\u540e\u53f0\u590d\u6838\u8282\u62cd\u3001BPM \u5e76\u6821\u51c6\u7f51\u683c",
         True,
     )
     final = serato_sync.finalize_background_imports(complete)
@@ -507,7 +507,7 @@ def _run_serato_round() -> bool:
     detail = (
         f"\u5df2\u4f7f\u7528 Serato \u81ea\u5e26\u5206\u6790 \u00b7 "
         f"\u5b8c\u6210 {len(complete)} \u9996\u65b0\u6b4c\u7684 BPM\u3001"
-        "BeatGrid \u548c Crate \u6574\u7406"
+        "BeatGrid \u6821\u51c6"
     )
     beatgrid_result = final.get("beatgrid_result") or {}
     refined_grids = int(beatgrid_result.get("written") or 0)

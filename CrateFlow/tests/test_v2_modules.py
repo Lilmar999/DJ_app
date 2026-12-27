@@ -24,6 +24,8 @@ import energy_calibration
 import id3
 import ncm_decoder
 import netease_discovery
+import preflight_check
+import profile_transfer
 import neural_grid
 import recommendations
 import recommendation_feedback
@@ -4603,17 +4605,14 @@ class UIPipelineTests(unittest.TestCase):
                 self.assertEqual(snapshot["item_count"], 2)
                 self.assertEqual(snapshot["import_needed_count"], 1)
                 self.assertEqual(snapshot["analysis_needed_count"], 1)
-                self.assertEqual(snapshot["crate_needed_count"], 1)
-                self.assertEqual(
-                    snapshot["groups"][0]["crate"],
-                    "hiphop(ch 121-150)",
-                )
+                self.assertNotIn("groups", snapshot)
+                self.assertNotIn("crate_needed_count", snapshot)
+                self.assertNotIn("unclassified", snapshot)
                 self.assertFalse(snapshot["complete"])
 
                 result = serato_sync.acknowledge_ui_batch(
                     snapshot["items"],
                     snapshot["unresolved"],
-                    snapshot["unclassified"],
                 )
                 self.assertEqual(result["remaining_pending"], 0)
                 after = serato_sync.ui_pipeline_snapshot()
@@ -5090,10 +5089,6 @@ class BackgroundWorkflowTests(unittest.TestCase):
             return_value="nothing_to_fix",
         ), patch.object(
             serato_sync,
-            "organize_crates_by_language_bpm",
-            return_value="nothing_to_organize",
-        ), patch.object(
-            serato_sync,
             "_load_new_import_state",
             return_value={},
         ), patch.object(
@@ -5102,6 +5097,7 @@ class BackgroundWorkflowTests(unittest.TestCase):
         ):
             result = serato_sync.finalize_background_imports({"p1"})
         self.assertTrue(result["ok"])
+        self.assertNotIn("crate_result", result)
         repair.assert_called_once_with({"p1"})
 
     def test_finalize_doubles_bpm_before_beatgrid_repair(self) -> None:
@@ -5156,10 +5152,6 @@ class BackgroundWorkflowTests(unittest.TestCase):
             side_effect=repair,
         ), patch.object(
             serato_sync,
-            "organize_crates_by_language_bpm",
-            return_value="nothing_to_organize",
-        ), patch.object(
-            serato_sync,
             "_load_new_import_state",
             return_value={},
         ), patch.object(
@@ -5169,8 +5161,11 @@ class BackgroundWorkflowTests(unittest.TestCase):
             result = serato_sync.finalize_background_imports({"p1"})
         self.assertTrue(result["ok"])
         self.assertEqual(calls, ["bpm", "grid"])
+        self.assertNotIn("crate_result", result)
 
-    def test_auto_finish_runs_bpm_then_beatgrid_then_crate(self) -> None:
+    def test_auto_finish_runs_bpm_then_beatgrid_without_crate_classification(
+        self,
+    ) -> None:
         calls: list[str] = []
 
         def normalize(**_kwargs: object) -> str:
@@ -5181,9 +5176,10 @@ class BackgroundWorkflowTests(unittest.TestCase):
             calls.append("grid:" + ",".join(sorted(portable_ids)))
             return {"ok": True, "invoked": True, "written": 1}
 
-        def organize() -> str:
-            calls.append("crate")
-            return "organized_1_duplicates_0_skipped_0"
+        saved: list[dict[str, object]] = []
+
+        def save_state(value: dict[str, object]) -> None:
+            saved.append(json.loads(json.dumps(value)))
 
         with patch.object(
             serato_sync,
@@ -5193,7 +5189,7 @@ class BackgroundWorkflowTests(unittest.TestCase):
             serato_sync,
             "_pending_new_imports",
             return_value={"p1"},
-        ), patch.object(
+        ) as pending_call, patch.object(
             serato_sync,
             "serato_write_lock",
         ), patch.object(
@@ -5206,10 +5202,6 @@ class BackgroundWorkflowTests(unittest.TestCase):
             side_effect=repair,
         ), patch.object(
             serato_sync,
-            "organize_crates_by_language_bpm",
-            side_effect=organize,
-        ), patch.object(
-            serato_sync,
             "_remove_staging_crate_unlocked",
             return_value=True,
         ), patch.object(
@@ -5220,10 +5212,35 @@ class BackgroundWorkflowTests(unittest.TestCase):
             serato_sync,
             "auto_pipeline_status",
             return_value={"ok": True},
+        ), patch.object(
+            serato_sync,
+            "_load_new_import_state",
+            return_value={"p1": {"imported_at": 1}},
+        ), patch.object(
+            serato_sync,
+            "_save_new_import_state",
+            side_effect=save_state,
         ):
             result = serato_sync.auto_finish_pending()
         self.assertTrue(result["ok"])
-        self.assertEqual(calls, ["bpm", "grid:p1", "crate"])
+        self.assertEqual(calls, ["bpm", "grid:p1"])
+        pending_call.assert_called_once_with("bpm_processed_at")
+        self.assertNotIn("crate_result", result)
+        self.assertTrue(saved)
+        record = saved[-1]["p1"]
+        self.assertIn("bpm_processed_at", record)
+        self.assertNotIn("crate_organized_at", record)
+        self.assertNotIn("crate_unclassified", record)
+
+    def test_legacy_language_crate_helpers_are_removed(self) -> None:
+        for name in (
+            "organize_crates_by_language_bpm",
+            "_artist_uses_chinese_crate",
+            "_bpm_child_name",
+            "double_low_bpm_in_crate_trees",
+            "move_low_bpm_from_70100_crates",
+        ):
+            self.assertFalse(hasattr(serato_sync, name), name)
 
 
 class P0P1FeatureTests(unittest.TestCase):
@@ -5537,6 +5554,378 @@ class P0P1FeatureTests(unittest.TestCase):
         )
         self.assertEqual(status["last_session_summary"]["bpm_end"], 147.0)
         self.assertEqual(len(status["last_session_tracks"]), 2)
+
+
+class ProfileTransferTests(unittest.TestCase):
+    @staticmethod
+    def _track(identity: str, title: str, artist: str, bpm: float) -> dict:
+        return {
+            "identity": identity,
+            "title": title,
+            "artist": artist,
+            "bpm": bpm,
+            "energy": 0.5,
+            "style": "trap",
+            "style_display": "Trap",
+            "played_at": 1000,
+            "last_played_at": 1500,
+        }
+
+    def _write_source_profile(self, root: Path) -> tuple[Path, Path, Path]:
+        model_path = root / "old" / "dj_set_model.json"
+        feedback_path = root / "old" / "recommendation_feedback.json"
+        calibration_path = root / "old" / "energy_calibration.json"
+        sessions = [
+            {
+                "id": "session-a",
+                "started_at": 1000,
+                "ended_at": 2000,
+                "tracks": [
+                    self._track("users/old/song one.mp3", "Song One", "Artist A", 120.0),
+                    self._track("users/old/song two.mp3", "Song Two", "Artist B", 130.0),
+                ],
+            },
+            {
+                "id": "session-b",
+                "started_at": 3000,
+                "ended_at": 4000,
+                "tracks": [
+                    self._track("users/old/song three.mp3", "Song Three", "Artist C", 140.0),
+                    self._track("users/old/song one.mp3", "Song One", "Artist A", 120.0),
+                ],
+            },
+        ]
+        model = profile_transfer.rebuild_model_from_sessions(sessions)
+        model_path.parent.mkdir(parents=True)
+        dj_session._save_model(model_path, model)
+        recommendation_feedback.record(
+            "users/old/song one.mp3",
+            "users/old/song two.mp3",
+            "good",
+            from_title="Song One",
+            to_title="Song Two",
+            path=feedback_path,
+        )
+        energy_calibration._save(
+            {
+                "version": 1,
+                "revision": 1,
+                "updated_at": 10.0,
+                "anchors": {
+                    "/Users/old/song two.mp3": {
+                        "path": "/Users/old/song two.mp3",
+                        "title": "Song Two",
+                        "artist": "Artist B",
+                        "raw_energy": 0.6,
+                        "target_energy": 0.8,
+                        "band": "4",
+                        "model_backend": "acoustic",
+                        "updated_at": 10.0,
+                    }
+                },
+            },
+            calibration_path,
+        )
+        return model_path, feedback_path, calibration_path
+
+    @staticmethod
+    def _new_machine_db(root: Path) -> Path:
+        db_path = root / "new" / "master.sqlite"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path)
+        conn.executescript(
+            """
+            CREATE TABLE asset (
+                id INTEGER PRIMARY KEY,
+                location_id INTEGER,
+                portable_id TEXT,
+                file_name TEXT,
+                name TEXT,
+                artist TEXT,
+                bpm REAL,
+                is_missing INTEGER
+            );
+            CREATE TABLE container (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                name TEXT,
+                type INTEGER
+            );
+            """
+        )
+        assets = [
+            (1, "Users/new/Music/song one.mp3", "song one.mp3", "Song One", "Artist A", 120.0),
+            (2, "Users/new/Music/song two.mp3", "song two.mp3", "Song Two", "Artist B", 130.0),
+            (3, "Users/new/Music/song three.mp3", "song three.mp3", "Song Three", "Artist C", 140.0),
+        ]
+        for asset_id, portable, file_name, name, artist, bpm in assets:
+            conn.execute(
+                "INSERT INTO asset VALUES (?, 2, ?, ?, ?, ?, ?, 0)",
+                (asset_id, portable, file_name, name, artist, bpm),
+            )
+        conn.execute("INSERT INTO container VALUES (5, NULL, 'root', 0)")
+        conn.execute(
+            "INSERT INTO container VALUES (10, 5, '\u65b0\u6b4c\u5b58\u653e', 1)"
+        )
+        conn.commit()
+        conn.close()
+        return db_path
+
+    def test_export_then_import_remaps_paths_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-profile-") as temp:
+            root = Path(temp).resolve()
+            model_path, feedback_path, calibration_path = self._write_source_profile(root)
+            export_path = root / "CrateFlow-profile.crateflow.json"
+            exported = profile_transfer.export_profile(
+                export_path,
+                model_path=model_path,
+                feedback_path=feedback_path,
+                calibration_path=calibration_path,
+                app_version="1.1.0",
+            )
+            self.assertTrue(exported["ok"])
+            self.assertEqual(exported["summary"]["sessions"], 2)
+            self.assertEqual(exported["summary"]["tracks"], 4)
+            self.assertEqual(exported["summary"]["feedback_pairs"], 1)
+            self.assertEqual(exported["summary"]["calibration_anchors"], 1)
+            payload = json.loads(export_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["format"], "crateflow-profile")
+            self.assertEqual(payload["format_version"], 1)
+            self.assertEqual(payload["app_version"], "1.1.0")
+
+            master_db = self._new_machine_db(root)
+            new_model = root / "new" / "state" / "dj_set_model.json"
+            new_feedback = root / "new" / "state" / "recommendation_feedback.json"
+            new_calibration = root / "new" / "state" / "energy_calibration.json"
+            backup_dir = root / "new" / "backup"
+            kwargs = dict(
+                master_db=master_db,
+                model_path=new_model,
+                feedback_path=new_feedback,
+                calibration_path=new_calibration,
+            )
+            preview = profile_transfer.preview_import(export_path, **kwargs)
+            self.assertTrue(preview["ok"])
+            self.assertEqual(preview["preview"]["sessions_added"], 2)
+            self.assertGreater(preview["preview"]["identities_remapped"], 0)
+            self.assertEqual(preview["preview"]["feedback_added"], 1)
+            self.assertEqual(preview["preview"]["anchors_added"], 1)
+            self.assertTrue(preview["preview"]["changed"])
+            self.assertFalse(new_model.exists())
+
+            applied = profile_transfer.apply_import(
+                export_path, backup_dir=backup_dir, **kwargs
+            )
+            self.assertTrue(applied["ok"])
+            self.assertTrue(applied["applied"])
+            self.assertEqual(applied["summary"]["sessions"], 2)
+            self.assertEqual(applied["summary"]["tracks"], 4)
+
+            model = json.loads(new_model.read_text(encoding="utf-8"))
+            self.assertEqual(model["session_count"], 2)
+            self.assertEqual(model["transition_count"], 2)
+            self.assertEqual(len(model["sessions"]), 2)
+            first_track = model["sessions"][0]["tracks"][0]
+            self.assertEqual(
+                first_track["identity"],
+                "users/new/music/song one.mp3",
+            )
+
+            feedback = json.loads(new_feedback.read_text(encoding="utf-8"))
+            self.assertIn(
+                "users/new/music/song one.mp3=>users/new/music/song two.mp3",
+                feedback["pairs"],
+            )
+            calibration = json.loads(
+                new_calibration.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                "/Users/new/Music/song two.mp3",
+                calibration["anchors"],
+            )
+            self.assertTrue(backup_dir.is_dir())
+
+            again = profile_transfer.apply_import(
+                export_path, backup_dir=backup_dir, **kwargs
+            )
+            self.assertFalse(again["applied"])
+            self.assertEqual(again["preview"]["sessions_added"], 0)
+            self.assertEqual(again["preview"]["feedback_added"], 0)
+            self.assertEqual(again["preview"]["anchors_added"], 0)
+            model_after = json.loads(new_model.read_text(encoding="utf-8"))
+            self.assertEqual(
+                model_after["transition_count"],
+                model["transition_count"],
+            )
+            self.assertEqual(model_after["pair_counts"], model["pair_counts"])
+
+    def test_import_merges_with_existing_local_history(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-profile-merge-") as temp:
+            root = Path(temp).resolve()
+            model_path, feedback_path, calibration_path = self._write_source_profile(root)
+            export_path = root / "profile.json"
+            profile_transfer.export_profile(
+                export_path,
+                model_path=model_path,
+                feedback_path=feedback_path,
+                calibration_path=calibration_path,
+            )
+            local_model = root / "local" / "dj_set_model.json"
+            local_extra = {
+                "id": "session-local",
+                "started_at": 5000,
+                "ended_at": 6000,
+                "tracks": [
+                    self._track("users/new/music/song one.mp3", "Song One", "Artist A", 120.0),
+                    self._track("users/new/music/song three.mp3", "Song Three", "Artist C", 140.0),
+                ],
+            }
+            local = profile_transfer.rebuild_model_from_sessions(
+                [local_extra]
+            )
+            dj_session._save_model(local_model, local)
+            master_db = self._new_machine_db(root)
+            result = profile_transfer.apply_import(
+                export_path,
+                master_db=master_db,
+                model_path=local_model,
+                feedback_path=root / "local" / "feedback.json",
+                calibration_path=root / "local" / "calibration.json",
+                backup_dir=root / "local" / "backup",
+            )
+            self.assertTrue(result["applied"])
+            self.assertEqual(result["preview"]["sessions_added"], 2)
+            model = json.loads(local_model.read_text(encoding="utf-8"))
+            self.assertEqual(len(model["sessions"]), 3)
+            self.assertEqual(
+                [item["id"] for item in model["sessions"]],
+                ["session-a", "session-b", "session-local"],
+            )
+            self.assertEqual(model["transition_count"], 3)
+
+    def test_import_rejects_invalid_or_newer_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-profile-bad-") as temp:
+            root = Path(temp).resolve()
+            bad_json = root / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(profile_transfer.ProfileImportError):
+                profile_transfer.preview_import(bad_json)
+
+            wrong_format = root / "wrong.json"
+            wrong_format.write_text(
+                json.dumps({"format": "something-else"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(profile_transfer.ProfileImportError):
+                profile_transfer.preview_import(wrong_format)
+
+            newer = root / "newer.json"
+            newer.write_text(
+                json.dumps(
+                    {
+                        "format": "crateflow-profile",
+                        "format_version": 99,
+                        "data": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(profile_transfer.ProfileImportError):
+                profile_transfer.preview_import(newer)
+
+
+class PreflightCheckTests(unittest.TestCase):
+    def test_report_flags_missing_bpm_energy_and_crate_issues(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-preflight-") as temp:
+            root = Path(temp).resolve()
+            db_path = root / "master.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE asset (
+                    id INTEGER PRIMARY KEY,
+                    location_id INTEGER,
+                    portable_id TEXT,
+                    file_name TEXT,
+                    name TEXT,
+                    artist TEXT,
+                    bpm REAL,
+                    is_missing INTEGER
+                );
+                CREATE TABLE container (
+                    id INTEGER PRIMARY KEY,
+                    parent_id INTEGER,
+                    name TEXT,
+                    type INTEGER
+                );
+                """
+            )
+            rows = [
+                (1, "Users/test/good.mp3", "good.mp3", "Good Song", "Artist", 128.0, 0),
+                (2, "Users/test/nobpm.mp3", "nobpm.mp3", "No BPM", "Artist", 0.0, 0),
+                (3, "Users/test/low.mp3", "low.mp3", "Low BPM", "Artist", 80.0, 0),
+                (4, "Users/test/gone.mp3", "gone.mp3", "Gone Song", "Artist", 120.0, 1),
+            ]
+            for asset_id, portable, file_name, name, artist, bpm, missing in rows:
+                conn.execute(
+                    "INSERT INTO asset VALUES (?, 2, ?, ?, ?, ?, ?, ?)",
+                    (asset_id, portable, file_name, name, artist, bpm, missing),
+                )
+            conn.execute("INSERT INTO container VALUES (5, NULL, 'root', 0)")
+            conn.execute(
+                "INSERT INTO container VALUES (10, 5, '\u65b0\u6b4c\u5b58\u653e', 1)"
+            )
+            conn.commit()
+            conn.close()
+            energy_cache = root / "energy_cache.json"
+            energy_cache.write_text(
+                json.dumps(
+                    {
+                        "algorithm_version": energy.PROFILE_VERSION,
+                        "revision": 1,
+                        "tracks": {
+                            "/Users/test/good.mp3": {"content_energy": 0.5}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = preflight_check.build_report(
+                master_db=db_path,
+                crate_name="\u65b0\u6b4c\u5b58\u653e",
+                energy_cache_path=energy_cache,
+                calibration_path=root / "calibration.json",
+                quality_path=root / "quality.json",
+                include_pipeline=False,
+            )
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["level"], "error")
+            summary = report["summary"]
+            self.assertEqual(summary["library_total"], 4)
+            self.assertEqual(summary["missing_files"], 1)
+            self.assertEqual(summary["no_bpm"], 1)
+            self.assertEqual(summary["low_bpm"], 1)
+            self.assertEqual(summary["energy_missing"], 3)
+            items = {item["id"]: item for item in report["items"]}
+            self.assertEqual(items["missing_files"]["level"], "error")
+            self.assertEqual(items["no_bpm"]["level"], "warn")
+            self.assertEqual(items["low_bpm"]["level"], "warn")
+            self.assertEqual(items["new_crate"]["level"], "ok")
+            self.assertEqual(items["energy_coverage"]["count"], 3)
+
+    def test_report_handles_missing_library(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-preflight-missing-") as temp:
+            root = Path(temp).resolve()
+            report = preflight_check.build_report(
+                master_db=root / "nope.sqlite",
+                crate_name="x",
+                energy_cache_path=root / "energy.json",
+                calibration_path=root / "cal.json",
+                quality_path=root / "quality.json",
+                include_pipeline=False,
+            )
+            self.assertEqual(report["level"], "error")
+            self.assertEqual(report["items"][0]["id"], "serato_library")
 
 
 if __name__ == "__main__":

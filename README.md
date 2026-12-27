@@ -8,7 +8,7 @@
 
 **自动转换并导入网易云 NCM 新歌，修复 BPM 与 BeatGrid，实时推荐下一首，并一键导出 U 盘曲库。**
 
-[![Version](https://img.shields.io/badge/version-V1.0-blue.svg)](https://github.com/Lilmar999/DJ_app/releases)
+[![Version](https://img.shields.io/badge/version-V1.1-blue.svg)](https://github.com/Lilmar999/DJ_app/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%7C%20Apple%20Silicon-lightgrey.svg)](#系统要求)
 [![Built with](https://img.shields.io/badge/built%20with-Objective--C%20%2B%20Python-orange.svg)](#技术栈)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](CrateFlow/LICENSE)
@@ -26,7 +26,7 @@
 **CrateFlow** 把这些工作集中到一个常驻桌面的悬浮面板里：新歌下载后自动转换并热导入 Serato 的「新歌存放」Crate；Serato 关闭时在后台完成分析与 BeatGrid 校准；演出中根据当前唱盘的 BPM、调性、能量和风格实时推荐下一首。
 
 - **全程本地运行** — 不上传音频文件或曲库，无账号、无遥测、无广告
-- **新歌全自动流水线** — 监听网易云下载目录 → 转换 NCM/MP3/FLAC → 导入 Serato → 分析 → BPM 修正 → 变速 BeatGrid 校准 → 自动归类到语言/BPM Crate
+- **新歌全自动流水线** — 监听网易云下载目录 → 转换 NCM/MP3/FLAC → 导入 Serato → 分析 → BPM 修正 → 变速 BeatGrid 校准；新歌保留在「新歌存放」Crate
 - **下一首推荐** — 结合 BPM ±5、Camelot 调性、Essentia 能量/情绪/风格与 embedding 相似度，支持「BPM 递增」「同 BPM 平替」「新歌」三种模式
 - **变速歌曲修复** — 识别动态变速曲目，用神经节拍模型与 1ms 瞬态校准写入 Serato 动态 BeatGrid，恒定 BPM 自动跳过
 - **演出记录与反馈学习** — 自动记录本次演出的曲目、接歌与能量变化；对推荐结果点赞/点踩后会调整后续排序
@@ -38,12 +38,14 @@
 | --- | --- | --- |
 | NCM 自动转换 | 监听网易云下载目录，将 NCM/MP3/FLAC 转为音频文件并补齐封面与标签 | 开启后自动运行 |
 | Serato 自动导入 | Serato 已打开时热导入新歌 Crate；未打开时后台导入并调用「分析文件」 | 自动 |
-| BPM 整理与 Crate 归类 | 低 BPM 自动倍速处理，按语言与 BPM 区间建立子 Crate | 自动 |
+| BPM 整理 | 低 BPM 自动倍速处理并回写标签与 Serato 数据库 | 自动 |
 | 变速 BeatGrid 校准 | 检测明显变速曲目并写入动态 Serato BeatGrid，重新载入后生效 | 仅处理新歌 |
 | 下一首推荐 | 同 BPM 平替 / BPM 递增 / 新歌三种模式，双击装入对侧 Deck | 自动 |
 | 能量分析与校准 | Essentia 音频模型评估能量、情绪、可舞性与风格，可按耳感校准 | 后台进行 |
 | 新歌发现 | 根据当前歌曲在网易云搜索相似歌曲并下载 | **默认关闭** |
 | 演出记录 | 记录本次演出的曲目、接歌次数、BPM 与能量变化 | 手动开始 |
+| 演出档案 | 导出/导入演出记录、推荐学习、反馈与能量校准，换电脑可迁移 | 手动 |
+| 演出前体检 | 检查缺失文件、缺少 BPM、低 BPM、能量覆盖、BeatGrid 质检与待整理新歌 | 手动 |
 | U 盘曲库导出 | 写入 `Tracks`、`_Serato_/Subcrates` 与 `database V2` 并校验 | 手动 |
 | 存储报告 | 统计转换前文件数量、目录大小与可删除大小 | 手动 |
 
@@ -51,7 +53,7 @@
 
 1. **监听与转换**：监听设置的网易云下载目录，将新下载的 NCM/MP3/FLAC 转换为音频文件，写入封面与歌曲标签
 2. **热导入**：Serato 已打开时只把新歌导入目标 Crate，不切换界面、不打断正在播放的歌曲
-3. **后台整理**：Serato 未打开时在后台调用 Serato 自带的「分析文件」，随后完成低 BPM 转换、变速 BeatGrid 校准与 Crate 归类，结束后自动退出后台 Serato
+3. **后台整理**：Serato 未打开时在后台调用 Serato 自带的「分析文件」，随后完成低 BPM 转换与变速 BeatGrid 校准；新歌保留在「新歌存放」Crate，不做自动归类；结束后自动退出后台 Serato
 4. **批量处理**：连续下载多首时先收集齐再统一分析，避免反复启动 Serato
 
 ### 下一首推荐
@@ -79,6 +81,17 @@
 
 - 开始本次演出后自动记录曲目、接歌次数、BPM 与能量变化
 - 结束后可在「最近演出」中查看详情，反馈会用于后续推荐排序
+
+### 演出档案（换电脑迁移）
+
+- 在「我的 → 最近演出」旁点击导出按钮，将演出历史、推荐学习统计、推荐反馈与能量校准保存为单个 `.crateflow.json` 文件
+- 在新电脑上点击导入按钮选择该文件：导入前自动备份当前数据，按场次去重并重新计算学习统计，重复导入不会重复计数
+- 新电脑曲库路径不同时，会按歌名 / 歌手自动重新匹配本机的 Serato 曲库
+
+### 演出前体检
+
+- 上台前在「我的」点击体检按钮，一键检查曲库：缺失文件、缺少 BPM、低 BPM、能量分析覆盖、BeatGrid 质检、新歌存放 Crate 与待整理新歌
+- 结果按「严重 / 提醒 / 通过」分级展示，并给出示例曲目
 
 ### U 盘曲库导出
 
@@ -191,6 +204,13 @@ CrateFlow 需要通过辅助功能自动点击 Serato 的「分析文件」、�
 <summary><b>CrateFlow 和 Serato、网易云音乐是什么关系？</b></summary>
 
 CrateFlow 与 Serato、Pioneer DJ、网易云音乐及其关联公司无关，是独立开发的第三方工具。Serato 和网易云音乐是各自独立的产品，受其自身服务条款约束。启用网易云下载时，请只下载你有权使用的内容，并遵守相关服务条款。
+
+</details>
+
+<details>
+<summary><b>换了一台电脑，之前的演出记录怎么迁移？</b></summary>
+
+在旧电脑的「我的 → 最近演出」旁点击导出按钮，保存一个演出档案文件（`.crateflow.json`）；在新电脑上打开 CrateFlow 后点击导入按钮选择该文件即可。档案包含演出历史、推荐学习统计、推荐反馈和能量校准，不包含歌曲文件；导入前会自动备份新电脑上的当前数据，重复导入不会重复计数。
 
 </details>
 
