@@ -6067,6 +6067,47 @@ class SessionHistoryTests(unittest.TestCase):
         self.assertEqual(html.count("</script>"), 2)
         self.assertIn("演出历史", html)
 
+    def test_covers_resolved_from_track_identity(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-history-cover-") as temp:
+            root = Path(temp).resolve()
+            audio = root / "song.mp3"
+            audio.write_bytes(b"\x00" * 16)
+            cover = root / "cover.jpg"
+            cover.write_bytes(b"\xff\xd8\xff")
+            model = {
+                "sessions": [
+                    {
+                        "started_at": 1,
+                        "ended_at": 2,
+                        "tracks": [
+                            {"identity": str(audio), "title": "T", "artist": "A"},
+                            {
+                                "identity": "missing::key",
+                                "title": "T2",
+                                "artist": "B",
+                            },
+                        ],
+                    }
+                ]
+            }
+            with patch.object(
+                recommendations,
+                "cover_path_for_track",
+                return_value=str(cover),
+            ) as mocked:
+                history = session_history.build_history(model)
+                disabled = session_history.build_history(
+                    model, include_covers=False
+                )
+        tracks = history["sessions"][0]["tracks"]
+        self.assertEqual(tracks[0]["cover"], cover.as_uri())
+        self.assertEqual(tracks[1]["cover"], "")
+        mocked.assert_called_once_with(str(audio))
+        self.assertEqual(
+            [track["cover"] for track in disabled["sessions"][0]["tracks"]],
+            ["", ""],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

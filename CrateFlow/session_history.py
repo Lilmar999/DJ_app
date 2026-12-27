@@ -19,6 +19,37 @@ def _write_text_atomic(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
+def _identity_file_path(identity: str) -> Path | None:
+    identity = str(identity or "").strip()
+    if not identity or "::" in identity:
+        return None
+    candidate = Path(identity)
+    if not candidate.is_absolute():
+        candidate = Path("/") / identity
+    try:
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def _resolve_cover_uri(identity: str, cache: dict[str, str]) -> str:
+    if identity in cache:
+        return cache[identity]
+    cover = ""
+    path = _identity_file_path(identity)
+    if path is not None:
+        try:
+            import recommendations
+
+            resolved = recommendations.cover_path_for_track(str(path))
+            if resolved:
+                cover = Path(resolved).expanduser().resolve().as_uri()
+        except Exception:
+            cover = ""
+    cache[identity] = cover
+    return cover
+
+
 def _normalize_track(value: Any, index: int) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -48,6 +79,7 @@ def _normalize_track(value: Any, index: int) -> dict[str, Any] | None:
         "style_display": style_display or style,
         "played_at": int(value.get("played_at") or 0),
         "last_played_at": int(value.get("last_played_at") or 0),
+        "cover": str(value.get("cover") or ""),
     }
 
 
@@ -120,6 +152,7 @@ def _normalize_transitions(
 def build_history(
     model: dict[str, Any] | None = None,
     limit: int | None = None,
+    include_covers: bool = True,
 ) -> dict[str, Any]:
     normalized = dj_session._normalize_model(
         model if model is not None else dj_session.load_model()
@@ -130,6 +163,7 @@ def build_history(
         if isinstance(item, dict)
     ]
     sessions: list[dict[str, Any]] = []
+    cover_cache: dict[str, str] = {}
     for raw in raw_sessions:
         started_at = int(raw.get("started_at") or 0)
         ended_at = int(raw.get("ended_at") or 0)
@@ -141,6 +175,12 @@ def build_history(
             for index, value in enumerate(raw_tracks)
             if (track := _normalize_track(value, index)) is not None
         ]
+        if include_covers:
+            for track in tracks:
+                if not track["cover"]:
+                    track["cover"] = _resolve_cover_uri(
+                        track["identity"], cover_cache
+                    )
         raw_summary = raw.get("summary")
         summary = (
             dict(raw_summary)
@@ -330,14 +370,24 @@ body {
 .timeline { display: flex; flex-direction: column; }
 
 .track-row {
-  display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center;
-  padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line);
+  display: grid; grid-template-columns: 50px 1fr auto; gap: 13px; align-items: center;
+  padding: 10px 14px 10px 12px; border-radius: 14px; border: 1px solid var(--line);
   background: linear-gradient(160deg, rgba(255,255,255,0.04), rgba(255,255,255,0.012));
 }
+.track-cover {
+  position: relative; width: 50px; height: 50px; border-radius: 12px; overflow: hidden; flex: none;
+  background: linear-gradient(150deg, rgba(53,214,245,0.22), rgba(167,139,250,0.16) 55%, rgba(255,95,162,0.2));
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 22px -14px rgba(0,0,0,0.9);
+}
+.track-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; background: #10162a; }
+.track-cover-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(242,245,251,0.6); }
 .track-index {
-  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  font-size: 12px; font-weight: 800; color: var(--cyan);
-  background: rgba(53,214,245,0.13); border: 1px solid rgba(53,214,245,0.22); font-variant-numeric: tabular-nums;
+  position: absolute; left: 3px; top: 3px; z-index: 2;
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 10px; font-weight: 800; color: var(--cyan); font-variant-numeric: tabular-nums;
+  background: rgba(8, 12, 20, 0.82); border: 1px solid rgba(53,214,245,0.3);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
 }
 .track-main { min-width: 0; }
 .track-title { font-size: 14.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -355,7 +405,7 @@ body {
 
 .mix {
   position: relative; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-  margin: 0 0 0 15px; padding: 7px 0 7px 26px; min-height: 36px;
+  margin: 0 0 0 36px; padding: 7px 0 7px 26px; min-height: 36px;
 }
 .mix::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: linear-gradient(180deg, rgba(53,214,245,0.45), rgba(255,95,162,0.35)); }
 .mix::after { content: ""; position: absolute; left: -4px; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: #141a27; border: 2px solid rgba(53,214,245,0.6); }
@@ -609,6 +659,16 @@ body {
     return '<div class="mix"><span class="mix-tag">接歌</span>' + chips.join("") + "</div>";
   }
 
+  function trackCoverMarkup(track, index, energyValue) {
+    var color = energyColor(energyValue);
+    var image = track.cover
+      ? '<img src="' + esc(track.cover) + '" alt="" loading="lazy" decoding="async" onerror="this.remove()">'
+      : "";
+    var fallback = '<div class="track-cover-fallback"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>';
+    return '<div class="track-cover">' + fallback + image +
+      '<span class="track-index" style="color:' + color + ';border-color:' + color + '44">' + esc(index + 1) + "</span></div>";
+  }
+
   function renderDetail() {
     var container = document.getElementById("detail");
     if (!sessions.length) {
@@ -667,7 +727,7 @@ body {
         meta.push('<span class="track-time">' + esc(fmtTime(track.played_at)) + "</span>");
       }
       html += '<div class="track-row">' +
-        '<div class="track-index" style="color:' + energyColor(energyValue) + ';border-color:' + energyColor(energyValue) + '44;background:' + energyColor(energyValue) + '1a">' + esc(index + 1) + "</div>" +
+        trackCoverMarkup(track, index, energyValue) +
         '<div class="track-main"><div class="track-title">' + esc(track.title) + '</div><div class="track-artist">' + esc(track.artist || "未知歌手") + "</div></div>" +
         '<div class="track-meta">' + meta.join("") + "</div></div>";
       if (index < transitions.length) {

@@ -1,7 +1,7 @@
 # Project Versioning
 
 - `VERSION` is the single source of truth for the user-facing app version.
-  The current baseline is `1.1.1`.
+  The current baseline is `1.1.2`.
 - After every user-requested code, UI, or behavior change, increment the patch
   version by one (`1.1.0` -> `1.1.1`, `1.1.1` -> `1.1.2`, and so on) unless
   the user explicitly specifies a different version.
