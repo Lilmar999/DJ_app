@@ -239,6 +239,15 @@ def _merge_sessions(
         if len(remapped_tracks or []) > len(existing_tracks or []):
             merged[key] = remapped
             stats["sessions_updated"] += 1
+            continue
+        updated_meta = False
+        for field in ("name", "date", "venue"):
+            value = str(remapped.get(field) or "").strip()
+            if value and not str(existing.get(field) or "").strip():
+                existing[field] = value
+                updated_meta = True
+        if updated_meta:
+            stats["sessions_updated"] += 1
     return sorted(
         merged.values(),
         key=lambda item: (
@@ -267,6 +276,11 @@ def rebuild_model_from_sessions(sessions: list[dict[str, Any]]) -> dict[str, Any
             model,
             state,
             int(session.get("ended_at") or 0),
+            meta={
+                "name": session.get("name"),
+                "date": session.get("date"),
+                "venue": session.get("venue"),
+            },
         )
     return model
 

@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <DiskArbitration/DiskArbitration.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
@@ -494,6 +495,7 @@ static NSView *VerticalFlexibleSpacer(void) {
 @interface PanelView : NSView
 @property(nonatomic, strong) NSColor *fillColor;
 @property(nonatomic, strong) NSColor *strokeColor;
+@property(nonatomic, assign) CGFloat cornerRadius;
 @end
 
 @implementation PanelView
@@ -505,6 +507,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
         _fillColor = AppPanelColor();
         _strokeColor = AppPanelStrokeColor();
+        _cornerRadius = 12.0;
     }
     return self;
 }
@@ -518,7 +521,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     self.layer.backgroundColor = self.fillColor.CGColor;
     self.layer.borderColor = self.strokeColor.CGColor;
     self.layer.borderWidth = 1.0;
-    self.layer.cornerRadius = 8.0;
+    self.layer.cornerRadius = self.cornerRadius;
     self.layer.masksToBounds = YES;
 }
 
@@ -3054,11 +3057,41 @@ static NSView *VerticalFlexibleSpacer(void) {
 
 @end
 
-@interface CrateFlowSessionHistoryWindowController : NSWindowController <NSWindowDelegate>
+@interface CrateFlowScriptMessageProxy : NSObject <WKScriptMessageHandler>
+@property(nonatomic, weak) id<WKScriptMessageHandler> target;
+- (instancetype)initWithTarget:(id<WKScriptMessageHandler>)target;
+@end
+
+@implementation CrateFlowScriptMessageProxy
+
+- (instancetype)initWithTarget:(id<WKScriptMessageHandler>)target {
+    self = [super init];
+    if (!self) {
+        return nil;
+    }
+    _target = target;
+    return self;
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    [self.target userContentController:userContentController
+               didReceiveScriptMessage:message];
+}
+
+@end
+
+@interface CrateFlowSessionHistoryWindowController : NSWindowController
+    <NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, weak) NSWindow *hostWindow;
 @property(nonatomic, strong) NSRunningApplication *previousApplication;
-- (void)showHistoryAtPath:(NSString *)htmlPath;
+@property(nonatomic, strong) CrateFlowScriptMessageProxy *messageProxy;
+@property(nonatomic, copy) NSString *pendingSelectedId;
+@property(nonatomic, copy) void (^onEditSession)(NSDictionary *session);
+@property(nonatomic, copy) void (^onDeleteSession)(NSDictionary *session);
+- (void)showHistoryAtPath:(NSString *)htmlPath selectedId:(NSString *)sessionId;
+- (void)reloadHistoryAtPath:(NSString *)htmlPath selectedId:(NSString *)sessionId;
 @end
 
 @implementation CrateFlowSessionHistoryWindowController
@@ -3086,27 +3119,87 @@ static NSView *VerticalFlexibleSpacer(void) {
     }
     WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
     configuration.suppressesIncrementalRendering = NO;
+    WKUserContentController *contentController = [[WKUserContentController alloc] init];
+    self.messageProxy = [[CrateFlowScriptMessageProxy alloc] initWithTarget:self];
+    [contentController addScriptMessageHandler:self.messageProxy name:@"sessionAction"];
+    configuration.userContentController = contentController;
     self.webView = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.underPageBackgroundColor = window.backgroundColor;
     self.webView.allowsBackForwardNavigationGestures = NO;
+    self.webView.navigationDelegate = self;
     [window.contentView addSubview:self.webView];
     [window center];
     return self;
 }
 
-- (void)showHistoryAtPath:(NSString *)htmlPath {
+- (void)loadHistoryAtPath:(NSString *)htmlPath selectedId:(NSString *)sessionId {
+    NSURL *fileURL = [NSURL fileURLWithPath:htmlPath];
+    NSURL *accessRoot = [fileURL URLByDeletingLastPathComponent];
+    self.pendingSelectedId = sessionId.length > 0 ? sessionId : nil;
+    [self.webView loadFileURL:fileURL allowingReadAccessToURL:accessRoot];
+}
+
+- (void)showHistoryAtPath:(NSString *)htmlPath selectedId:(NSString *)sessionId {
     NSRunningApplication *frontmost = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (frontmost && ![frontmost.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
         self.previousApplication = frontmost;
     }
-    NSURL *fileURL = [NSURL fileURLWithPath:htmlPath];
-    NSURL *accessRoot = [fileURL URLByDeletingLastPathComponent];
-    [self.webView loadFileURL:fileURL allowingReadAccessToURL:accessRoot];
+    [self loadHistoryAtPath:htmlPath selectedId:sessionId];
     [self.window center];
     [self showWindow:nil];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)reloadHistoryAtPath:(NSString *)htmlPath selectedId:(NSString *)sessionId {
+    [self loadHistoryAtPath:htmlPath selectedId:sessionId];
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    NSString *sessionId = self.pendingSelectedId;
+    self.pendingSelectedId = nil;
+    if (sessionId.length == 0) {
+        return;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[sessionId] options:0 error:nil];
+    NSString *json = data
+        ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+        : nil;
+    if (json.length == 0) {
+        return;
+    }
+    NSString *script = [NSString stringWithFormat:
+        @"window.selectSessionById && window.selectSessionById((%@)[0]);", json];
+    [webView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (![message.name isEqualToString:@"sessionAction"]) {
+        return;
+    }
+    NSDictionary *body = [message.body isKindOfClass:[NSDictionary class]]
+        ? message.body : nil;
+    if (!body) {
+        return;
+    }
+    NSString *action = [body[@"action"] isKindOfClass:[NSString class]] ? body[@"action"] : @"";
+    NSString *sessionId = [body[@"id"] isKindOfClass:[NSString class]] ? body[@"id"] : @"";
+    if (sessionId.length == 0) {
+        return;
+    }
+    NSMutableDictionary *session = [NSMutableDictionary dictionary];
+    session[@"id"] = sessionId;
+    for (NSString *key in @[@"name", @"date", @"venue"]) {
+        id value = body[key];
+        session[key] = [value isKindOfClass:[NSString class]] ? value : @"";
+    }
+    if ([action isEqualToString:@"edit"] && self.onEditSession) {
+        self.onEditSession(session);
+    } else if ([action isEqualToString:@"delete"] && self.onDeleteSession) {
+        self.onDeleteSession(session);
+    }
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -3166,7 +3259,6 @@ static NSView *VerticalFlexibleSpacer(void) {
 @property(nonatomic, assign) NSTimeInterval lastTaskCenterRefresh;
 @property(nonatomic, assign) BOOL taskCenterInFlight;
 
-@property(nonatomic, strong) NSTextField *calibrationSummaryLabel;
 @property(nonatomic, strong) BadgeView *calibrationStatusBadge;
 @property(nonatomic, strong) NSTextField *calibrationTargetLabel;
 @property(nonatomic, strong) NSTextField *calibrationTargetArtistLabel;
@@ -3519,18 +3611,18 @@ static NSView *VerticalFlexibleSpacer(void) {
     [self addStatusPanel];
     [self addTabControl];
 
-    self.recommendationsTabView = [self verticalStackWithViews:@[] spacing:7];
-    self.toolsTabView = [self verticalStackWithViews:@[] spacing:7];
+    self.recommendationsTabView = [self verticalStackWithViews:@[] spacing:8];
+    self.toolsTabView = [self verticalStackWithViews:@[] spacing:8];
     [self addRecommendationsSection];
     [self addDiscoverySection];
+    [self addSessionSummaryPanel];
+    [self addPreflightPanel];
     [self addEnergyCalibrationPanel];
     [self addSeratoPanel];
     [self addNeteasePanel];
     [self addUSBPanel];
     [self addTaskCenterPanel];
     [self addBeatgridQualityPanel];
-    [self addSessionSummaryPanel];
-    [self addPreflightPanel];
     [self addRecentSection];
     self.tabContainer = [[NSView alloc] initWithFrame:NSZeroRect];
     self.tabContainer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3613,10 +3705,10 @@ static NSView *VerticalFlexibleSpacer(void) {
     PanelView *panel = [[PanelView alloc] initWithFrame:NSZeroRect];
     [panel addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
-        [content.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:9],
-        [content.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-9],
-        [content.topAnchor constraintEqualToAnchor:panel.topAnchor constant:7],
-        [content.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-7],
+        [content.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:10],
+        [content.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-10],
+        [content.topAnchor constraintEqualToAnchor:panel.topAnchor constant:8],
+        [content.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-8],
     ]];
     return panel;
 }
@@ -3649,19 +3741,64 @@ static NSView *VerticalFlexibleSpacer(void) {
                          color:AppTextMuted()];
 }
 
+- (NSTextField *)panelTitleLabel:(NSString *)title {
+    return [self labelWithText:title
+                         size:14.5
+                       weight:NSFontWeightSemibold
+                        color:AppTextPrimary()];
+}
+
+- (NSTextField *)panelSubtitleLabel:(NSString *)text {
+    return [self labelWithText:text
+                         size:11.5
+                       weight:NSFontWeightRegular
+                        color:AppTextSecondary()];
+}
+
+- (NSStackView *)panelTitlesStackWithViews:(NSArray<NSView *> *)views spacing:(CGFloat)spacing {
+    for (NSView *view in views) {
+        if ([view isKindOfClass:[NSTextField class]]) {
+            [view setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [view setContentHuggingPriority:NSLayoutPriorityDefaultLow
+                             forOrientation:NSLayoutConstraintOrientationHorizontal];
+        }
+    }
+    NSStackView *titles = [self verticalStackWithViews:views spacing:spacing];
+    [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return titles;
+}
+
+- (NSImage *)symbolImageNamed:(NSString *)symbolName
+                    pointSize:(CGFloat)size
+                       weight:(NSFontWeight)weight {
+    NSImage *image = [NSImage imageWithSystemSymbolName:symbolName
+                                accessibilityDescription:nil];
+    if (!image) {
+        image = [NSImage imageWithSystemSymbolName:@"sparkles"
+                          accessibilityDescription:nil];
+    }
+    NSImageSymbolConfiguration *configuration =
+        [NSImageSymbolConfiguration configurationWithPointSize:size weight:weight];
+    return [image imageWithSymbolConfiguration:configuration] ?: image;
+}
+
 - (NSView *)iconTileNamed:(NSString *)symbolName color:(NSColor *)color {
     PanelView *tile = [[PanelView alloc] initWithFrame:NSZeroRect];
-    tile.fillColor = [color colorWithAlphaComponent:0.12];
-    tile.strokeColor = [color colorWithAlphaComponent:0.22];
+    tile.cornerRadius = 10.0;
+    tile.fillColor = [color colorWithAlphaComponent:0.17];
+    tile.strokeColor = [color colorWithAlphaComponent:0.32];
     NSImageView *imageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
     imageView.translatesAutoresizingMaskIntoConstraints = NO;
-    imageView.image = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
-    imageView.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium];
+    imageView.image = [self symbolImageNamed:symbolName
+                                   pointSize:15
+                                      weight:NSFontWeightSemibold];
     imageView.contentTintColor = color;
     [tile addSubview:imageView];
     [NSLayoutConstraint activateConstraints:@[
-        [tile.widthAnchor constraintEqualToConstant:30],
-        [tile.heightAnchor constraintEqualToConstant:30],
+        [tile.widthAnchor constraintEqualToConstant:34],
+        [tile.heightAnchor constraintEqualToConstant:34],
         [imageView.centerXAnchor constraintEqualToAnchor:tile.centerXAnchor],
         [imageView.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
     ]];
@@ -3672,15 +3809,17 @@ static NSView *VerticalFlexibleSpacer(void) {
                             target:(id)target
                             action:(SEL)action
                            tooltip:(NSString *)tooltip {
-    NSImage *image = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:tooltip];
+    NSImage *image = [self symbolImageNamed:symbolName
+                                  pointSize:13.5
+                                     weight:NSFontWeightSemibold];
     NSButton *button = [NSButton buttonWithImage:image target:target action:action];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.bezelStyle = NSBezelStyleAccessoryBarAction;
     button.focusRingType = NSFocusRingTypeNone;
     button.toolTip = tooltip;
-    button.contentTintColor = [NSColor secondaryLabelColor];
+    button.contentTintColor = AppTextSecondary();
     [button.widthAnchor constraintEqualToConstant:30].active = YES;
-    [button.heightAnchor constraintEqualToConstant:26].active = YES;
+    [button.heightAnchor constraintEqualToConstant:28].active = YES;
     return button;
 }
 
@@ -3693,12 +3832,11 @@ static NSView *VerticalFlexibleSpacer(void) {
     button.bezelStyle = NSBezelStyleRounded;
     button.focusRingType = NSFocusRingTypeNone;
     button.controlSize = NSControlSizeSmall;
-    button.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     if (symbolName.length > 0) {
-        NSImage *image = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:title];
-        image = [image imageWithSymbolConfiguration:
-            [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium]];
-        button.image = image;
+        button.image = [self symbolImageNamed:symbolName
+                                    pointSize:11.5
+                                       weight:NSFontWeightSemibold];
         button.imagePosition = NSImageLeading;
         button.imageHugsTitle = YES;
     }
@@ -4520,13 +4658,152 @@ static NSView *VerticalFlexibleSpacer(void) {
     [self refreshRecommendations];
 }
 
+- (NSString *)eventDateStringFromDate:(NSDate *)date {
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyy-MM-dd";
+    return [formatter stringFromDate:date ?: [NSDate date]];
+}
+
+- (NSTextField *)promptLabelWithText:(NSString *)text frame:(NSRect)frame {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.frame = frame;
+    label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    label.textColor = [NSColor secondaryLabelColor];
+    label.alignment = NSTextAlignmentRight;
+    return label;
+}
+
+- (NSDate *)dateFromEventDateString:(NSString *)string {
+    if (![string isKindOfClass:[NSString class]] || string.length == 0) {
+        return nil;
+    }
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyy-MM-dd";
+    return [formatter dateFromString:string];
+}
+
+- (NSString *)suggestedSessionNameForDate:(NSDate *)date {
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    formatter.dateFormat = @"M月d日 演出";
+    return [formatter stringFromDate:date ?: [NSDate date]];
+}
+
+- (NSDate *)dayOnlyDate:(NSDate *)date {
+    NSCalendar *calendar = [NSCalendar currentCalendar];
+    NSDateComponents *components = [calendar components:
+        NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay
+                                               fromDate:date ?: [NSDate date]];
+    return [calendar dateFromComponents:components] ?: (date ?: [NSDate date]);
+}
+
+- (BOOL)presentSessionMetaPromptWithTitle:(NSString *)title
+                              informative:(NSString *)informative
+                             confirmTitle:(NSString *)confirmTitle
+                              defaultName:(NSString *)defaultName
+                              defaultDate:(NSDate *)defaultDate
+                             defaultVenue:(NSString *)defaultVenue
+                                     name:(NSString **)nameOut
+                                     date:(NSDate **)dateOut
+                                    venue:(NSString **)venueOut {
+    NSCalendar *calendar = [NSCalendar currentCalendar];
+    NSDate *dayOnly = [self dayOnlyDate:defaultDate];
+    NSString *suggestedName = defaultName.length > 0
+        ? defaultName
+        : [self suggestedSessionNameForDate:dayOnly];
+    NSString *initialVenue = [defaultVenue isKindOfClass:[NSString class]] ? defaultVenue : @"";
+
+    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 112)];
+    [accessory addSubview:[self promptLabelWithText:@"演出名称"
+                                              frame:NSMakeRect(0, 84, 62, 18)]];
+    NSTextField *nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(72, 80, 324, 24)];
+    nameField.stringValue = suggestedName;
+    nameField.placeholderString = @"例如：跨年夜 / 周末派对";
+    [accessory addSubview:nameField];
+
+    [accessory addSubview:[self promptLabelWithText:@"演出日期"
+                                              frame:NSMakeRect(0, 50, 62, 18)]];
+    NSDatePicker *datePicker = [[NSDatePicker alloc] initWithFrame:NSMakeRect(72, 46, 150, 24)];
+    datePicker.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
+    datePicker.datePickerElements = NSDatePickerElementFlagYearMonthDay;
+    datePicker.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    datePicker.calendar = calendar;
+    datePicker.dateValue = dayOnly;
+    [accessory addSubview:datePicker];
+
+    [accessory addSubview:[self promptLabelWithText:@"演出地点"
+                                              frame:NSMakeRect(0, 16, 62, 18)]];
+    NSTextField *venueField = [[NSTextField alloc] initWithFrame:NSMakeRect(72, 12, 324, 24)];
+    venueField.placeholderString = @"选填，例如：XX 酒吧 / 音乐节";
+    venueField.stringValue = initialVenue;
+    [accessory addSubview:venueField];
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = title ?: @"";
+    alert.informativeText = informative ?: @"";
+    [alert addButtonWithTitle:confirmTitle ?: @"保存"];
+    [alert addButtonWithTitle:@"取消"];
+    alert.accessoryView = accessory;
+    [alert.window setInitialFirstResponder:nameField];
+    NSModalResponse response = RunAlertPreservingFrontmostApplicationResponse(alert);
+    if (response != NSAlertFirstButtonReturn) {
+        return NO;
+    }
+    NSCharacterSet *trimSet = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *name = [nameField.stringValue stringByTrimmingCharactersInSet:trimSet];
+    if (name.length == 0) {
+        name = suggestedName;
+    }
+    NSString *venue = [venueField.stringValue stringByTrimmingCharactersInSet:trimSet];
+    if (nameOut) *nameOut = name;
+    if (dateOut) *dateOut = datePicker.dateValue;
+    if (venueOut) *venueOut = venue;
+    return YES;
+}
+
+- (BOOL)presentEndSessionPromptWithName:(NSString **)nameOut
+                                   date:(NSDate **)dateOut
+                                  venue:(NSString **)venueOut {
+    NSDictionary *djSet = [self.recommendationPayload[@"dj_set"] isKindOfClass:[NSDictionary class]]
+        ? self.recommendationPayload[@"dj_set"] : @{};
+    double startedAt = [djSet[@"started_at"] doubleValue];
+    NSDate *defaultDate = startedAt > 0
+        ? [NSDate dateWithTimeIntervalSince1970:startedAt]
+        : [NSDate date];
+    return [self presentSessionMetaPromptWithTitle:@"结束本次演出"
+        informative:@"给这场演出起个名字并确认日期，地点可以选填，之后可在「演出历史」里回看。"
+        confirmTitle:@"保存并结束"
+        defaultName:nil
+        defaultDate:defaultDate
+        defaultVenue:nil
+        name:nameOut
+        date:dateOut
+        venue:venueOut];
+}
+
 - (void)toggleDJSet:(id)sender {
     if (self.djSetInFlight) {
         return;
     }
+    NSArray<NSString *> *arguments = @[self.djSetActive ? @"stop" : @"start"];
+    if (self.djSetActive) {
+        NSString *name = nil;
+        NSString *venue = nil;
+        NSDate *date = nil;
+        if (![self presentEndSessionPromptWithName:&name date:&date venue:&venue]) {
+            return;
+        }
+        arguments = @[
+            @"stop",
+            @"--name", name ?: @"",
+            @"--date", [self eventDateStringFromDate:date],
+            @"--venue", venue ?: @"",
+        ];
+    }
     self.djSetInFlight = YES;
     self.djSetButton.enabled = NO;
-    NSString *action = self.djSetActive ? @"stop" : @"start";
     __weak AppDelegate *weakSelf = self;
     dispatch_async(self.workerQueue, ^{
         AppDelegate *strongSelf = weakSelf;
@@ -4534,7 +4811,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         NSString *output = nil;
         NSString *error = nil;
         NSInteger code = [strongSelf runPythonScript:ProjectPath(@"dj_session.py")
-                                           arguments:@[action]
+                                           arguments:arguments
                                               output:&output
                                                error:&error];
         NSDictionary *payload = [strongSelf dictionaryFromOutput:output];
@@ -4555,9 +4832,19 @@ static NSView *VerticalFlexibleSpacer(void) {
             } else {
                 NSInteger transitions =
                     [payload[@"last_session_transition_count"] integerValue];
-                [mainSelf showToast:
-                    [NSString stringWithFormat:@"本次演出已结束 · 学习 %ld 次接歌",
-                     (long)transitions]];
+                NSDictionary *meta = [payload[@"last_session_meta"] isKindOfClass:[NSDictionary class]]
+                    ? payload[@"last_session_meta"] : @{};
+                NSString *sessionName = [meta[@"name"] isKindOfClass:[NSString class]]
+                    ? meta[@"name"] : @"";
+                if (sessionName.length > 0) {
+                    [mainSelf showToast:
+                        [NSString stringWithFormat:@"已保存「%@」· 学习 %ld 次接歌",
+                         sessionName, (long)transitions]];
+                } else {
+                    [mainSelf showToast:
+                        [NSString stringWithFormat:@"本次演出已结束 · 学习 %ld 次接歌",
+                         (long)transitions]];
+                }
             }
         });
     });
@@ -4722,33 +5009,27 @@ static NSView *VerticalFlexibleSpacer(void) {
 
 - (void)addSeratoPanel {
     NSView *icon = [self iconTileNamed:@"music.note.list" color:[NSColor systemBlueColor]];
-    NSTextField *title = [self labelWithText:@"Serato 曲库"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:[NSColor labelColor]];
-    self.seratoSummaryLabel = [self labelWithText:@"正在统计…"
-                                             size:10.5
-                                           weight:NSFontWeightRegular
-                                            color:[NSColor secondaryLabelColor]];
-    NSStackView *titles = [self verticalStackWithViews:@[title, self.seratoSummaryLabel] spacing:1];
+    NSTextField *title = [self panelTitleLabel:@"Serato 曲库"];
+    self.seratoSummaryLabel = [self panelSubtitleLabel:@"正在统计…"];
+    NSStackView *titles = [self panelTitlesStackWithViews:@[title, self.seratoSummaryLabel] spacing:2];
     NSButton *open = [self iconButtonWithSymbol:@"folder"
                                          target:self
                                          action:@selector(openSeratoOutput:)
                                         tooltip:@"在访达中打开新歌目录"];
-    NSStackView *header = [self horizontalStackWithViews:@[icon, titles, FlexibleSpacer(), open] spacing:10];
+    NSStackView *header = [self horizontalStackWithViews:@[icon, titles, FlexibleSpacer(), open] spacing:8];
 
     self.seratoFolderStack = [self verticalStackWithViews:@[] spacing:4];
     self.seratoOfflineLabel = [self labelWithText:@""
-                                             size:10.5
+                                             size:11
                                            weight:NSFontWeightRegular
-                                            color:[NSColor tertiaryLabelColor]];
+                                            color:AppTextMuted()];
     self.seratoOfflineLabel.hidden = YES;
 
     NSStackView *content = [self verticalStackWithViews:@[
         header,
         self.seratoFolderStack,
         self.seratoOfflineLabel,
-    ] spacing:7];
+    ] spacing:8];
     [header.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     [self.seratoFolderStack.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     PanelView *panel = [self panelWithContent:content];
@@ -4756,16 +5037,10 @@ static NSView *VerticalFlexibleSpacer(void) {
 }
 
 - (void)addNeteasePanel {
-    NSView *icon = [self iconTileNamed:@"arrow.down.circle" color:[NSColor systemTealColor]];
-    NSTextField *title = [self labelWithText:@"转换前歌曲文件"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:[NSColor labelColor]];
-    self.neteaseSummaryLabel = [self labelWithText:@"正在统计…"
-                                              size:10.5
-                                            weight:NSFontWeightRegular
-                                             color:[NSColor secondaryLabelColor]];
-    NSStackView *titles = [self verticalStackWithViews:@[title, self.neteaseSummaryLabel] spacing:1];
+    NSView *icon = [self iconTileNamed:@"tray.and.arrow.down" color:[NSColor systemTealColor]];
+    NSTextField *title = [self panelTitleLabel:@"转换前歌曲文件"];
+    self.neteaseSummaryLabel = [self panelSubtitleLabel:@"正在统计…"];
+    NSStackView *titles = [self panelTitlesStackWithViews:@[title, self.neteaseSummaryLabel] spacing:2];
     self.deleteSourceButton = [self actionButtonWithTitle:@"删除源文件"
                                                    symbol:@"trash"
                                                    target:self
@@ -4777,35 +5052,35 @@ static NSView *VerticalFlexibleSpacer(void) {
         titles,
         FlexibleSpacer(),
         self.deleteSourceButton,
-    ] spacing:10];
+    ] spacing:8];
 
     NSTextField *directoryCaption = [self labelWithText:@"目录大小"
-                                                   size:9.5
+                                                   size:10.5
                                                  weight:NSFontWeightMedium
-                                                  color:AppTextMuted()];
+                                                  color:AppTextSecondary()];
     self.neteaseDirectorySizeLabel = [self labelWithText:@"—"
-                                                    size:16.5
+                                                    size:17
                                                   weight:NSFontWeightSemibold
                                                    color:AppAccentCyan()];
     NSStackView *directoryMetric = [self verticalStackWithViews:@[
         directoryCaption,
         self.neteaseDirectorySizeLabel,
-    ] spacing:1];
+    ] spacing:2];
 
     NSTextField *deletableCaption = [self labelWithText:@"可删除大小"
-                                                   size:9.5
+                                                   size:10.5
                                                  weight:NSFontWeightMedium
-                                                  color:AppTextMuted()];
+                                                  color:AppTextSecondary()];
     deletableCaption.alignment = NSTextAlignmentRight;
     self.neteaseDeletableSizeLabel = [self labelWithText:@"—"
-                                                   size:16.5
+                                                   size:17
                                                  weight:NSFontWeightSemibold
                                                   color:AppAccentGreen()];
     self.neteaseDeletableSizeLabel.alignment = NSTextAlignmentRight;
     NSStackView *deletableMetric = [self verticalStackWithViews:@[
         deletableCaption,
         self.neteaseDeletableSizeLabel,
-    ] spacing:1];
+    ] spacing:2];
     deletableMetric.alignment = NSLayoutAttributeTrailing;
     NSStackView *metrics = [self horizontalStackWithViews:@[
         directoryMetric,
@@ -4816,7 +5091,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSStackView *content = [self verticalStackWithViews:@[
         header,
         metrics,
-    ] spacing:8];
+    ] spacing:10];
     [header.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     [metrics.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     PanelView *panel = [self panelWithContent:content];
@@ -4825,15 +5100,9 @@ static NSView *VerticalFlexibleSpacer(void) {
 
 - (void)addUSBPanel {
     NSView *icon = [self iconTileNamed:@"externaldrive" color:[NSColor systemOrangeColor]];
-    NSTextField *title = [self labelWithText:@"Serato U 盘"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:[NSColor labelColor]];
-    self.usbSummaryLabel = [self labelWithText:@"未检测到 U 盘"
-                                          size:10.5
-                                        weight:NSFontWeightRegular
-                                         color:[NSColor secondaryLabelColor]];
-    NSStackView *titles = [self verticalStackWithViews:@[title, self.usbSummaryLabel] spacing:1];
+    NSTextField *title = [self panelTitleLabel:@"Serato U 盘"];
+    self.usbSummaryLabel = [self panelSubtitleLabel:@"未检测到 U 盘"];
+    NSStackView *titles = [self panelTitlesStackWithViews:@[title, self.usbSummaryLabel] spacing:2];
     self.usbButton = [self actionButtonWithTitle:@"转换到 U 盘"
                                           symbol:@"externaldrive.badge.plus"
                                           target:self
@@ -4843,9 +5112,10 @@ static NSView *VerticalFlexibleSpacer(void) {
         titles,
         FlexibleSpacer(),
         self.usbButton,
-    ] spacing:10];
+    ] spacing:8];
 
     self.usbPathLabel = [self pathLabelWithText:@""];
+    self.usbPathLabel.hidden = YES;
     self.usbProgressBar = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
     self.usbProgressBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.usbProgressBar.style = NSProgressIndicatorStyleBar;
@@ -4858,7 +5128,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     self.usbProgressLabel = [self labelWithText:@""
                                            size:10.5
                                          weight:NSFontWeightRegular
-                                          color:[NSColor tertiaryLabelColor]];
+                                          color:AppTextSecondary()];
     self.usbProgressLabel.hidden = YES;
 
     NSStackView *content = [self verticalStackWithViews:@[
@@ -4866,7 +5136,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         self.usbPathLabel,
         self.usbProgressBar,
         self.usbProgressLabel,
-    ] spacing:7];
+    ] spacing:8];
     [header.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     [self.usbPathLabel.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
     [self.usbProgressBar.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
@@ -4875,18 +5145,15 @@ static NSView *VerticalFlexibleSpacer(void) {
 }
 
 - (void)addTaskCenterPanel {
-    NSView *icon = [self iconTileNamed:@"list.bullet"
+    NSView *icon = [self iconTileNamed:@"gearshape.2"
                                  color:[NSColor systemIndigoColor]];
-    NSTextField *title = [self labelWithText:@"任务中心"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:AppTextPrimary()];
+    NSTextField *title = [self panelTitleLabel:@"任务中心"];
     self.taskSummaryLabel = [self labelWithText:@"后台任务空闲"
-                                           size:10.5
+                                           size:11.5
                                          weight:NSFontWeightMedium
                                           color:AppTextSecondary()];
     self.taskDetailLabel = [self labelWithText:@""
-                                          size:9.5
+                                          size:10.5
                                         weight:NSFontWeightRegular
                                          color:AppTextMuted()];
     self.taskDetailLabel.maximumNumberOfLines = 1;
@@ -4903,7 +5170,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         title,
         self.taskSummaryLabel,
         self.taskDetailLabel,
-    ] spacing:1];
+    ] spacing:2];
     [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
     self.energyPauseButton = [self iconButtonWithSymbol:@"pause.circle"
@@ -4921,7 +5188,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         FlexibleSpacer(),
         self.energyPauseButton,
         refreshTasks,
-    ] spacing:10];
+    ] spacing:8];
     [header setAlignment:NSLayoutAttributeCenterY];
     PanelView *panel = [self panelWithContent:header];
     [self appendToolsView:panel];
@@ -4930,51 +5197,28 @@ static NSView *VerticalFlexibleSpacer(void) {
 - (void)addEnergyCalibrationPanel {
     NSView *icon = [self iconTileNamed:@"slider.horizontal.3"
                                  color:AppAccentCyan()];
-    NSTextField *title = [self labelWithText:@"能量自校准"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:AppTextPrimary()];
-    self.calibrationSummaryLabel = [self labelWithText:@"点选 1–5 为当前歌曲标定"
-                                                  size:10.5
-                                                weight:NSFontWeightRegular
-                                                 color:AppTextSecondary()];
-    for (NSTextField *label in @[title, self.calibrationSummaryLabel]) {
-        label.maximumNumberOfLines = 1;
-        label.lineBreakMode = NSLineBreakByTruncatingTail;
-        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                      forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [label setContentHuggingPriority:NSLayoutPriorityDefaultLow
-                          forOrientation:NSLayoutConstraintOrientationHorizontal];
-    }
-    NSStackView *titles = [self verticalStackWithViews:@[
-        title,
-        self.calibrationSummaryLabel,
-    ] spacing:1];
-    [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                    forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSTextField *title = [self panelTitleLabel:@"能量自校准"];
     self.calibrationStatusBadge = [self chipWithText:@"校准中" color:AppAccentAmber()];
-    [self.calibrationStatusBadge.widthAnchor constraintEqualToConstant:50].active = YES;
-    [self.calibrationStatusBadge.heightAnchor constraintEqualToConstant:20].active = YES;
+    [self.calibrationStatusBadge.widthAnchor constraintEqualToConstant:52].active = YES;
+    [self.calibrationStatusBadge.heightAnchor constraintEqualToConstant:21].active = YES;
     self.calibrationStatusBadge.toolTip =
         @"启用需要累计 50 个锚点，且 1–5 档每档至少 1 首";
-    self.calibrationSummaryLabel.toolTip =
-        @"1 档最低，5 档最高；已校准的能量用于推荐排序";
     NSStackView *header = [self horizontalStackWithViews:@[
         icon,
-        titles,
+        title,
         FlexibleSpacer(),
         self.calibrationStatusBadge,
-    ] spacing:10];
+    ] spacing:8];
     [header setAlignment:NSLayoutAttributeCenterY];
 
     self.calibrationTargetLabel = [self labelWithText:@"未选择歌曲"
-                                                 size:11.5
+                                                 size:12.5
                                                weight:NSFontWeightSemibold
                                                 color:AppTextSecondary()];
-    self.calibrationTargetArtistLabel = [self labelWithText:@"在 Serato 中装载歌曲后即可标定"
-                                                       size:10
+    self.calibrationTargetArtistLabel = [self labelWithText:@""
+                                                       size:10.5
                                                      weight:NSFontWeightRegular
-                                                      color:AppTextMuted()];
+                                                      color:AppTextSecondary()];
     for (NSTextField *label in @[
         self.calibrationTargetLabel,
         self.calibrationTargetArtistLabel,
@@ -5009,6 +5253,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         self.calibrationClearButton,
     ] spacing:4];
     PanelView *targetWell = [[PanelView alloc] initWithFrame:NSZeroRect];
+    targetWell.cornerRadius = 9.0;
     targetWell.fillColor = [NSColor colorWithWhite:1.0 alpha:0.045];
     targetWell.strokeColor = [NSColor colorWithWhite:1.0 alpha:0.07];
     [targetWell addSubview:targetRow];
@@ -5066,11 +5311,11 @@ static NSView *VerticalFlexibleSpacer(void) {
     tiles.spacing = 6;
 
     NSTextField *lowEnergyLabel = [self labelWithText:@"低能量"
-                                                  size:9.5
+                                                  size:10.5
                                                 weight:NSFontWeightMedium
                                                  color:AppTextMuted()];
     NSTextField *highEnergyLabel = [self labelWithText:@"高能量"
-                                                   size:9.5
+                                                   size:10.5
                                                  weight:NSFontWeightMedium
                                                   color:AppTextMuted()];
     EnergyGradientBarView *ramp = [[EnergyGradientBarView alloc] initWithFrame:NSZeroRect];
@@ -5087,24 +5332,15 @@ static NSView *VerticalFlexibleSpacer(void) {
         highEnergyLabel,
     ] spacing:8];
 
-    NSTextField *progressTitle = [self labelWithText:@"锚点进度"
-                                                 size:10
-                                               weight:NSFontWeightMedium
-                                                color:AppTextSecondary()];
-    self.calibrationProgressLabel = [self labelWithText:@"0 / 50 · 还需 50 首"
-                                                   size:10.5
+    self.calibrationProgressLabel = [self labelWithText:@"锚点 0 / 50 · 还需 50 首"
+                                                   size:11
                                                  weight:NSFontWeightSemibold
                                                   color:AppTextSecondary()];
     self.calibrationProgressLabel.font =
-        [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightSemibold];
-    self.calibrationProgressLabel.alignment = NSTextAlignmentRight;
+        [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightSemibold];
+    self.calibrationProgressLabel.alignment = NSTextAlignmentLeft;
     self.calibrationProgressLabel.toolTip =
         @"启用条件：累计 50 首锚点，且 1–5 档每档至少 1 首";
-    NSStackView *progressHeader = [self horizontalStackWithViews:@[
-        progressTitle,
-        FlexibleSpacer(),
-        self.calibrationProgressLabel,
-    ] spacing:6];
     self.calibrationProgressView = [[EnergyGradientBarView alloc] initWithFrame:NSZeroRect];
     self.calibrationProgressView.translatesAutoresizingMaskIntoConstraints = NO;
     self.calibrationProgressView.showsTrack = YES;
@@ -5116,16 +5352,16 @@ static NSView *VerticalFlexibleSpacer(void) {
         targetWell,
         tiles,
         axis,
-        progressHeader,
+        self.calibrationProgressLabel,
         self.calibrationProgressView,
-    ] spacing:6];
-    [content setCustomSpacing:3 afterView:progressHeader];
+    ] spacing:8];
+    [content setCustomSpacing:4 afterView:self.calibrationProgressLabel];
     for (NSView *view in @[
         header,
         targetWell,
         tiles,
         axis,
-        progressHeader,
+        self.calibrationProgressLabel,
         self.calibrationProgressView,
     ]) {
         [view.widthAnchor constraintEqualToAnchor:content.widthAnchor].active = YES;
@@ -5135,16 +5371,10 @@ static NSView *VerticalFlexibleSpacer(void) {
 }
 
 - (void)addBeatgridQualityPanel {
-    NSView *icon = [self iconTileNamed:@"waveform"
+    NSView *icon = [self iconTileNamed:@"waveform.badge.magnifyingglass"
                                  color:AppAccentGreen()];
-    NSTextField *title = [self labelWithText:@"新歌网格质检"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:AppTextPrimary()];
-    self.beatgridQualitySummaryLabel = [self labelWithText:@"尚无新歌质检记录"
-                                                      size:10.5
-                                                    weight:NSFontWeightRegular
-                                                     color:AppTextSecondary()];
+    NSTextField *title = [self panelTitleLabel:@"新歌网格质检"];
+    self.beatgridQualitySummaryLabel = [self panelSubtitleLabel:@"尚未质检"];
     for (NSTextField *label in @[title, self.beatgridQualitySummaryLabel]) {
         label.maximumNumberOfLines = 1;
         label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -5156,35 +5386,30 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSStackView *titles = [self verticalStackWithViews:@[
         title,
         self.beatgridQualitySummaryLabel,
-    ] spacing:1];
+    ] spacing:2];
     [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-    self.beatgridQualityButton = [self iconButtonWithSymbol:@"doc.text.magnifyingglass"
-                                                     target:self
-                                                     action:@selector(showBeatgridQualityDetails:)
-                                                    tooltip:@"查看最近新歌网格质检"];
+    self.beatgridQualityButton = [self actionButtonWithTitle:@"查看详情"
+                                                      symbol:@"doc.text.magnifyingglass"
+                                                      target:self
+                                                      action:@selector(showBeatgridQualityDetails:)];
+    self.beatgridQualityButton.toolTip = @"查看最近新歌网格质检";
     NSStackView *header = [self horizontalStackWithViews:@[
         icon,
         titles,
         FlexibleSpacer(),
         self.beatgridQualityButton,
-    ] spacing:10];
+    ] spacing:8];
     [header setAlignment:NSLayoutAttributeCenterY];
     PanelView *panel = [self panelWithContent:header];
     [self appendToolsView:panel];
 }
 
 - (void)addSessionSummaryPanel {
-    NSView *icon = [self iconTileNamed:@"music.note"
-                                 color:[NSColor systemPinkColor]];
-    NSTextField *title = [self labelWithText:@"最近演出"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:AppTextPrimary()];
-    self.sessionSummaryLabel = [self labelWithText:@"尚未完成演出"
-                                              size:10.5
-                                            weight:NSFontWeightRegular
-                                             color:AppTextSecondary()];
+    NSView *icon = [self iconTileNamed:@"music.mic"
+                                 color:AppAccentPink()];
+    NSTextField *title = [self panelTitleLabel:@"最近演出"];
+    self.sessionSummaryLabel = [self panelSubtitleLabel:@"尚未完成演出"];
     for (NSTextField *label in @[title, self.sessionSummaryLabel]) {
         label.maximumNumberOfLines = 1;
         label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -5196,14 +5421,9 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSStackView *titles = [self verticalStackWithViews:@[
         title,
         self.sessionSummaryLabel,
-    ] spacing:1];
+    ] spacing:2];
     [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-    self.sessionDetailsButton = [self iconButtonWithSymbol:@"info.circle"
-                                                    target:self
-                                                    action:@selector(showLastSessionDetails:)
-                                                   tooltip:@"查看演出历史（全部场次）"];
-    self.sessionDetailsButton.enabled = NO;
     self.sessionExportButton = [self iconButtonWithSymbol:@"square.and.arrow.up"
                                                    target:self
                                                    action:@selector(exportSessionProfile:)
@@ -5212,6 +5432,12 @@ static NSView *VerticalFlexibleSpacer(void) {
                                                    target:self
                                                    action:@selector(importSessionProfile:)
                                                   tooltip:@"导入演出档案"];
+    self.sessionDetailsButton = [self actionButtonWithTitle:@"演出历史"
+                                                     symbol:@"clock.arrow.circlepath"
+                                                     target:self
+                                                     action:@selector(showLastSessionDetails:)];
+    self.sessionDetailsButton.toolTip = @"查看全部演出历史";
+    self.sessionDetailsButton.enabled = NO;
     NSStackView *header = [self horizontalStackWithViews:@[
         icon,
         titles,
@@ -5219,23 +5445,19 @@ static NSView *VerticalFlexibleSpacer(void) {
         self.sessionExportButton,
         self.sessionImportButton,
         self.sessionDetailsButton,
-    ] spacing:10];
+    ] spacing:8];
     [header setAlignment:NSLayoutAttributeCenterY];
     PanelView *panel = [self panelWithContent:header];
+    panel.fillColor = RGBAColor(0x1B2130, 0.96);
+    panel.strokeColor = [AppAccentPink() colorWithAlphaComponent:0.28];
     [self appendToolsView:panel];
 }
 
 - (void)addPreflightPanel {
-    NSView *icon = [self iconTileNamed:@"checkmark.shield"
-                                 color:[NSColor systemGreenColor]];
-    NSTextField *title = [self labelWithText:@"演出前体检"
-                                        size:14
-                                      weight:NSFontWeightSemibold
-                                       color:AppTextPrimary()];
-    self.preflightSummaryLabel = [self labelWithText:@"上台前检查曲库、BPM 与 BeatGrid"
-                                                size:10.5
-                                              weight:NSFontWeightRegular
-                                               color:AppTextSecondary()];
+    NSView *icon = [self iconTileNamed:@"stethoscope"
+                                 color:AppAccentGreen()];
+    NSTextField *title = [self panelTitleLabel:@"演出前体检"];
+    self.preflightSummaryLabel = [self panelSubtitleLabel:@"尚未体检"];
     for (NSTextField *label in @[title, self.preflightSummaryLabel]) {
         label.maximumNumberOfLines = 1;
         label.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -5247,19 +5469,20 @@ static NSView *VerticalFlexibleSpacer(void) {
     NSStackView *titles = [self verticalStackWithViews:@[
         title,
         self.preflightSummaryLabel,
-    ] spacing:1];
+    ] spacing:2];
     [titles setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-    self.preflightButton = [self iconButtonWithSymbol:@"checklist"
-                                               target:self
-                                               action:@selector(runPreflightCheck:)
-                                              tooltip:@"开始演出前体检"];
+    self.preflightButton = [self actionButtonWithTitle:@"开始体检"
+                                                symbol:@"checkmark.circle"
+                                                target:self
+                                                action:@selector(runPreflightCheck:)];
+    self.preflightButton.toolTip = @"开始演出前体检";
     NSStackView *header = [self horizontalStackWithViews:@[
         icon,
         titles,
         FlexibleSpacer(),
         self.preflightButton,
-    ] spacing:10];
+    ] spacing:8];
     [header setAlignment:NSLayoutAttributeCenterY];
     PanelView *panel = [self panelWithContent:header];
     [self appendToolsView:panel];
@@ -6954,9 +7177,9 @@ static NSView *VerticalFlexibleSpacer(void) {
             NSTextField *detail = [self labelWithText:[NSString stringWithFormat:@"%@ 首 · %@",
                                                        IntegerText([folder[@"tracks"] longLongValue]),
                                                        FormatBytes([folder[@"bytes"] longLongValue])]
-                                               size:10
-                                             weight:NSFontWeightRegular
-                                              color:[NSColor labelColor]];
+                                               size:10.5
+                                             weight:NSFontWeightMedium
+                                              color:AppTextSecondary()];
             detail.alignment = NSTextAlignmentRight;
             [detail setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
             NSStackView *row = [self horizontalStackWithViews:@[pathLabel, detail] spacing:12];
@@ -6966,9 +7189,9 @@ static NSView *VerticalFlexibleSpacer(void) {
         if (folders.count > (NSUInteger)shown) {
             NSTextField *more = [self labelWithText:[NSString stringWithFormat:@"另有 %@ 个目录",
                                                      IntegerText((long long)((NSInteger)folders.count - shown))]
-                                               size:10
+                                               size:10.5
                                              weight:NSFontWeightRegular
-                                              color:[NSColor tertiaryLabelColor]];
+                                              color:AppTextMuted()];
             [self.seratoFolderStack addArrangedSubview:more];
         }
     }
@@ -8294,22 +8517,19 @@ static NSView *VerticalFlexibleSpacer(void) {
         [self.calibrationStatusBadge setFillColor:
             [AppAccentAmber() colorWithAlphaComponent:0.16]];
     }
-    self.calibrationSummaryLabel.stringValue = active
-        ? @"已启用 · 推荐能量已校准"
-        : @"点选 1–5 为当前歌曲标定";
 
     self.calibrationProgressView.progress = active ? 1.0 : total / 50.0;
     if (active) {
         self.calibrationProgressLabel.stringValue = [NSString stringWithFormat:
-            @"已启用 · 共 %ld 首", (long)total];
+            @"锚点 %ld 首 · 已启用", (long)total];
         self.calibrationProgressLabel.textColor = AppAccentGreen();
     } else if (total < 50) {
         self.calibrationProgressLabel.stringValue = [NSString stringWithFormat:
-            @"%ld / 50 · 还需 %ld 首", (long)total, (long)(50 - total)];
+            @"锚点 %ld / 50 · 还需 %ld 首", (long)total, (long)(50 - total)];
         self.calibrationProgressLabel.textColor = AppTextSecondary();
     } else {
         self.calibrationProgressLabel.stringValue = [NSString stringWithFormat:
-            @"%ld / 50 · 缺 %ld 档", (long)total, (long)missing];
+            @"锚点 %ld / 50 · 缺 %ld 档", (long)total, (long)missing];
         self.calibrationProgressLabel.textColor = AppAccentAmber();
     }
     self.calibrationProgressLabel.toolTip = [NSString stringWithFormat:
@@ -8368,7 +8588,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     } else {
         self.calibrationTargetLabel.stringValue = @"未选择歌曲";
         self.calibrationTargetLabel.textColor = AppTextSecondary();
-        self.calibrationTargetArtistLabel.stringValue = @"在 Serato 中装载歌曲后即可标定";
+        self.calibrationTargetArtistLabel.stringValue = @"";
         self.calibrationTargetArtistLabel.textColor = AppTextMuted();
     }
     if (hasTrack && markedLevel >= 1 && markedLevel <= 5) {
@@ -8567,7 +8787,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         ? payload[@"summary"] : @{};
     NSInteger count = [summary[@"recent_count"] integerValue];
     if (count <= 0) {
-        self.beatgridQualitySummaryLabel.stringValue = @"尚无新歌质检记录";
+        self.beatgridQualitySummaryLabel.stringValue = @"尚未质检";
         self.beatgridQualityButton.enabled = NO;
         return;
     }
@@ -8656,7 +8876,7 @@ static NSView *VerticalFlexibleSpacer(void) {
     if (played <= 0) {
         if (learned > 0) {
             self.sessionSummaryLabel.stringValue = [NSString stringWithFormat:
-                @"已完成 %ld 场演出 · 点击右侧按钮查看演出历史", (long)learned];
+                @"已完成 %ld 场演出", (long)learned];
             self.sessionDetailsButton.enabled = YES;
         } else {
             self.sessionSummaryLabel.stringValue = @"尚未完成演出";
@@ -8682,6 +8902,18 @@ static NSView *VerticalFlexibleSpacer(void) {
 }
 
 - (void)showLastSessionDetails:(id)sender {
+    [self loadSessionHistoryWithExtraArguments:@[]
+                                      selectId:nil
+                                    showWindow:YES
+                                  successToast:nil
+                                  failureToast:@"无法读取演出历史"];
+}
+
+- (void)loadSessionHistoryWithExtraArguments:(NSArray<NSString *> *)extraArguments
+                                    selectId:(NSString *)sessionId
+                                  showWindow:(BOOL)showWindow
+                                successToast:(NSString *)successToast
+                                failureToast:(NSString *)failureToast {
     __weak AppDelegate *weakSelf = self;
     dispatch_async(self.workerQueue, ^{
         AppDelegate *strongSelf = weakSelf;
@@ -8691,10 +8923,12 @@ static NSView *VerticalFlexibleSpacer(void) {
                                   withIntermediateDirectories:YES
                                                    attributes:nil
                                                         error:nil];
+        NSMutableArray<NSString *> *arguments = [NSMutableArray arrayWithArray:extraArguments ?: @[]];
+        [arguments addObjectsFromArray:@[@"--html-out", htmlPath]];
         NSString *output = nil;
         NSString *error = nil;
         NSInteger code = [strongSelf runPythonScript:ProjectPath(@"session_history.py")
-                                           arguments:@[@"--html-out", htmlPath]
+                                           arguments:arguments
                                               output:&output
                                                error:&error];
         NSDictionary *payload = code == 0 ? [strongSelf dictionaryFromOutput:output] : nil;
@@ -8703,17 +8937,100 @@ static NSView *VerticalFlexibleSpacer(void) {
             if (!mainSelf) return;
             if (code != 0 || ![payload[@"ok"] boolValue]
                 || ![[NSFileManager defaultManager] fileExistsAtPath:htmlPath]) {
-                [mainSelf showToast:@"无法读取演出历史"];
+                NSString *message = [payload[@"error"] isKindOfClass:[NSString class]]
+                    ? payload[@"error"] : failureToast;
+                [mainSelf showToast:message ?: @"无法读取演出历史"];
                 return;
             }
-            if (!mainSelf.sessionHistoryWindowController) {
-                mainSelf.sessionHistoryWindowController =
-                    [[CrateFlowSessionHistoryWindowController alloc] init];
+            CrateFlowSessionHistoryWindowController *controller = mainSelf.sessionHistoryWindowController;
+            BOOL created = NO;
+            if (!controller) {
+                controller = [[CrateFlowSessionHistoryWindowController alloc] init];
+                mainSelf.sessionHistoryWindowController = controller;
+                created = YES;
             }
-            mainSelf.sessionHistoryWindowController.hostWindow = mainSelf.window;
-            [mainSelf.sessionHistoryWindowController showHistoryAtPath:htmlPath];
+            controller.hostWindow = mainSelf.window;
+            __weak AppDelegate *weakSelf2 = mainSelf;
+            controller.onEditSession = ^(NSDictionary *session) {
+                [weakSelf2 promptEditSession:session];
+            };
+            controller.onDeleteSession = ^(NSDictionary *session) {
+                [weakSelf2 confirmDeleteSession:session];
+            };
+            if (showWindow || created) {
+                [controller showHistoryAtPath:htmlPath selectedId:sessionId];
+            } else {
+                [controller reloadHistoryAtPath:htmlPath selectedId:sessionId];
+            }
+            if (successToast.length > 0) {
+                [mainSelf showToast:successToast];
+            }
+            if (extraArguments.count > 0) {
+                [mainSelf refreshRecommendationsNow:nil];
+            }
         });
     });
+}
+
+- (void)promptEditSession:(NSDictionary *)session {
+    NSString *sessionId = [session[@"id"] isKindOfClass:[NSString class]] ? session[@"id"] : @"";
+    if (sessionId.length == 0) {
+        return;
+    }
+    NSDate *defaultDate = [self dateFromEventDateString:session[@"date"]] ?: [NSDate date];
+    NSString *name = nil;
+    NSString *venue = nil;
+    NSDate *date = nil;
+    if (![self presentSessionMetaPromptWithTitle:@"编辑演出信息"
+        informative:@"修改演出名称、日期和地点，保存后会立即更新「演出历史」。"
+        confirmTitle:@"保存"
+        defaultName:session[@"name"]
+        defaultDate:defaultDate
+        defaultVenue:session[@"venue"]
+        name:&name
+        date:&date
+        venue:&venue]) {
+        return;
+    }
+    [self loadSessionHistoryWithExtraArguments:@[
+        @"--update", sessionId,
+        @"--name", name ?: @"",
+        @"--date", [self eventDateStringFromDate:date],
+        @"--venue", venue ?: @"",
+    ]
+                                      selectId:sessionId
+                                    showWindow:NO
+                                  successToast:@"已更新演出信息"
+                                  failureToast:@"无法更新演出信息"];
+}
+
+- (void)confirmDeleteSession:(NSDictionary *)session {
+    NSString *sessionId = [session[@"id"] isKindOfClass:[NSString class]] ? session[@"id"] : @"";
+    if (sessionId.length == 0) {
+        return;
+    }
+    NSString *name = [session[@"name"] isKindOfClass:[NSString class]] ? session[@"name"] : @"";
+    if (name.length == 0) {
+        name = @"这场演出";
+    }
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"删除这场演出？";
+    alert.informativeText = [NSString stringWithFormat:
+        @"「%@」会从演出历史中移除，相关的学习统计也会同步更新，此操作不可撤销。", name];
+    [alert addButtonWithTitle:@"删除"];
+    [alert addButtonWithTitle:@"取消"];
+    NSButton *deleteButton = alert.buttons.firstObject;
+    if ([deleteButton respondsToSelector:@selector(setHasDestructiveAction:)]) {
+        deleteButton.hasDestructiveAction = YES;
+    }
+    if (RunAlertPreservingFrontmostApplicationResponse(alert) != NSAlertFirstButtonReturn) {
+        return;
+    }
+    [self loadSessionHistoryWithExtraArguments:@[@"--delete", sessionId]
+                                      selectId:nil
+                                    showWindow:NO
+                                  successToast:@"已删除演出记录"
+                                  failureToast:@"无法删除演出记录"];
 }
 
 - (void)runPreflightCheck:(id)sender {
@@ -8953,6 +9270,7 @@ static NSView *VerticalFlexibleSpacer(void) {
         mountedVolumeURLsIncludingResourceValuesForKeys:keys
                                                  options:NSVolumeEnumerationSkipHiddenVolumes];
     NSMutableArray<NSDictionary *> *volumes = [NSMutableArray array];
+    DASessionRef diskSession = DASessionCreate(kCFAllocatorDefault);
     for (NSURL *url in urls) {
         NSString *path = url.path;
         if ([path isEqualToString:@"/"] || [path hasPrefix:@"/System/Volumes/"]) {
@@ -8966,6 +9284,22 @@ static NSView *VerticalFlexibleSpacer(void) {
             || [name isEqualToString:@"Recovery"]) {
             continue;
         }
+        BOOL isDiskImage = NO;
+        if (diskSession) {
+            DADiskRef disk = DADiskCreateFromVolumePath(
+                kCFAllocatorDefault, diskSession, (__bridge CFURLRef)url);
+            if (disk) {
+                NSDictionary *description = CFBridgingRelease(DADiskCopyDescription(disk));
+                NSString *protocol = description[(__bridge NSString *)kDADiskDescriptionDeviceProtocolKey];
+                NSString *model = description[(__bridge NSString *)kDADiskDescriptionDeviceModelKey];
+                isDiskImage = [protocol isEqualToString:@"Virtual Interface"]
+                    || [model isEqualToString:@"Disk Image"];
+                CFRelease(disk);
+            }
+        }
+        if (isDiskImage) {
+            continue;
+        }
         long long available = [values[NSURLVolumeAvailableCapacityKey] longLongValue];
         long long total = [values[NSURLVolumeTotalCapacityKey] longLongValue];
         [volumes addObject:@{
@@ -8976,23 +9310,28 @@ static NSView *VerticalFlexibleSpacer(void) {
             @"total": @(total),
         }];
     }
+    if (diskSession) {
+        CFRelease(diskSession);
+    }
     self.usbVolumes = volumes;
     self.selectedUSBVolume = volumes.firstObject;
     self.usbButton.enabled = !self.usbExportInFlight && !self.uiBatchRunning;
 
     if (volumes.count == 0) {
         self.usbSummaryLabel.stringValue = @"未检测到 U 盘";
-        self.usbPathLabel.stringValue = @"插入 U 盘后会自动显示";
+        self.usbPathLabel.stringValue = @"";
     } else if (volumes.count == 1) {
         NSDictionary *volume = volumes.firstObject;
-        self.usbSummaryLabel.stringValue = [NSString stringWithFormat:@"%@ · 可用 %@",
-                                            volume[@"name"], FormatBytes([volume[@"available"] longLongValue])];
-        self.usbPathLabel.stringValue = [NSString stringWithFormat:@"%@ · 总计 %@",
-                                         volume[@"path"], FormatBytes([volume[@"total"] longLongValue])];
+        self.usbSummaryLabel.stringValue = [NSString stringWithFormat:@"%@ · 可用 %@ / 共 %@",
+                                            volume[@"name"],
+                                            FormatBytes([volume[@"available"] longLongValue]),
+                                            FormatBytes([volume[@"total"] longLongValue])];
+        self.usbPathLabel.stringValue = @"";
     } else {
         self.usbSummaryLabel.stringValue = [NSString stringWithFormat:@"检测到 %@ 个可移动磁盘", IntegerText(volumes.count)];
-        self.usbPathLabel.stringValue = @"点击“转换到 U 盘”选择目标磁盘";
+        self.usbPathLabel.stringValue = @"";
     }
+    self.usbPathLabel.hidden = YES;
 }
 
 - (void)exportToUSB:(id)sender {
@@ -9243,8 +9582,10 @@ static NSView *VerticalFlexibleSpacer(void) {
         @"分析结果会持久化；进入演出前重启应用即可直接复用缓存，不会加载 Essentia 模型内存。"
         @"在“我的”里可把当前选中唱盘的歌曲标为低能、中能或高能；至少标满 50 首且低、中、高三档都有样本后才会启用校准。\n\n"
         @"演出记录\n"
-        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束后点击“最近演出”右侧按钮可打开“演出历史”窗口，"
-        @"逐场查看曲目顺序、每首歌的 BPM/能量/风格，以及每次接歌的 BPM、能量与风格变化。"
+        @"开始本次演出后自动记录曲目、接歌次数、BPM 和能量变化；结束时填写演出名称、日期和地点（自动推荐名称与日期，地点选填），"
+        @"之后点击“最近演出”右侧按钮可打开“演出历史”窗口，"
+        @"逐场查看曲目顺序、每首歌的 BPM/能量/风格，以及每次接歌的 BPM、能量与风格变化；"
+        @"在演出历史右上角可编辑该场的名称、日期与地点，或删除这一场演出。"
         @"换电脑时点击“最近演出”旁的导出按钮保存演出档案，在新电脑上导入即可迁移演出记录、"
         @"推荐反馈与能量校准；导入前会自动备份当前数据。\n\n"
         @"演出前体检\n"

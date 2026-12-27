@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import time
 from pathlib import Path
 from typing import Any
 
+import config
 import dj_session
 import energy
 
@@ -202,9 +204,15 @@ def build_history(
         session_id = str(raw.get("id") or "")
         if not session_id:
             session_id = f"{started_at}-{ended_at}-{len(tracks)}"
+        session_meta = dj_session._normalize_session_meta(
+            raw, started_at, ended_at
+        )
         sessions.append(
             {
                 "id": session_id,
+                "name": session_meta["name"],
+                "date": session_meta["date"],
+                "venue": session_meta["venue"],
                 "started_at": started_at,
                 "ended_at": ended_at,
                 "duration_seconds": max(0, ended_at - started_at),
@@ -234,6 +242,60 @@ def build_history(
         "totals": totals,
         "sessions": sessions,
     }
+
+
+def update_session_meta(
+    session_id: str,
+    meta: dict[str, Any] | None,
+    model_path: Path | None = None,
+) -> dict[str, Any]:
+    target = model_path or config.DJ_SET_MODEL_FILE
+    model = dj_session._normalize_model(dj_session.load_model(target))
+    updated = copy.deepcopy(model)
+    sessions = updated.get("sessions") or []
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") != session_id:
+            continue
+        applied = dj_session._normalize_session_meta(
+            meta,
+            int(entry.get("started_at") or 0),
+            int(entry.get("ended_at") or 0),
+        )
+        entry.update(applied)
+        updated["revision"] = int(updated.get("revision") or 0) + 1
+        updated["updated_at"] = int(time.time())
+        dj_session._save_model(target, updated)
+        return updated
+    raise KeyError(session_id)
+
+
+def delete_session(
+    session_id: str,
+    model_path: Path | None = None,
+) -> dict[str, Any]:
+    target = model_path or config.DJ_SET_MODEL_FILE
+    model = dj_session._normalize_model(dj_session.load_model(target))
+    existing = [
+        entry
+        for entry in (model.get("sessions") or [])
+        if isinstance(entry, dict)
+    ]
+    remaining = [
+        entry
+        for entry in existing
+        if str(entry.get("id") or "") != session_id
+    ]
+    if len(remaining) == len(existing):
+        raise KeyError(session_id)
+    import profile_transfer
+
+    rebuilt = profile_transfer.rebuild_model_from_sessions(remaining)
+    rebuilt["revision"] = int(model.get("revision") or 0) + 1
+    rebuilt["updated_at"] = int(time.time())
+    dj_session._save_model(target, rebuilt)
+    return rebuilt
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -309,11 +371,15 @@ body {
   content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0;
   background: linear-gradient(180deg, var(--cyan), var(--pink));
 }
-.session-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.session-date { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
-.session-weekday { font-size: 11px; color: var(--text-2); margin-left: 6px; font-weight: 500; }
+.session-name { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 3px; }
+.session-date { font-size: 11.5px; font-weight: 600; color: var(--text-2); letter-spacing: 0.2px; }
+.session-weekday { font-size: 11px; color: var(--muted); margin-left: 5px; font-weight: 500; }
 .session-year { font-size: 10.5px; color: var(--muted); }
 .session-range { margin-top: 3px; font-size: 11px; color: var(--text-2); display: flex; justify-content: space-between; gap: 8px; }
+.session-venue { margin-top: 6px; display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--amber); }
+.session-venue span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-venue svg { flex: none; }
 .session-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
 .chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px;
@@ -334,6 +400,9 @@ body {
 .hero-date { font-size: 26px; font-weight: 800; letter-spacing: 0.3px; line-height: 1.15; }
 .hero-sub { margin-top: 6px; font-size: 12.5px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .hero-sub .dot { width: 4px; height: 4px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.hero-venue { margin-top: 9px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 11px; border-radius: 99px; font-size: 12.5px; font-weight: 600; color: var(--amber); background: rgba(251,191,36,0.10); border: 1px solid rgba(251,191,36,0.24); }
+.hero-venue span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hero-venue svg { flex: none; }
 .hero-badge {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 99px; font-size: 11px; font-weight: 700;
   border: 1px solid var(--line-strong); background: var(--panel); color: var(--text-2); white-space: nowrap;
@@ -342,6 +411,16 @@ body {
 .hero-badge.up .dot { background: var(--green); box-shadow: 0 0 10px var(--green); }
 .hero-badge.down .dot { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
 .hero-badge.flat .dot { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+.hero-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.hero-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--line-strong); background: rgba(255,255,255,0.04); color: var(--text-2);
+  font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.hero-btn:hover { color: var(--text); border-color: rgba(53,214,245,0.5); background: rgba(53,214,245,0.1); }
+.hero-btn.danger:hover { color: #ff7b8a; border-color: rgba(255,95,122,0.55); background: rgba(255,95,122,0.12); }
+.hero-btn svg { flex: none; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .stat-card {
@@ -448,6 +527,14 @@ body {
   var DATA = JSON.parse(document.getElementById("payload").textContent);
   var sessions = DATA.sessions || [];
   var selected = 0;
+  try {
+    var hashId = decodeURIComponent(String(window.location.hash || "").replace(/^#/, ""));
+    for (var hashIndex = 0; hashIndex < sessions.length; hashIndex++) {
+      if (String(sessions[hashIndex].id || "") === hashId) { selected = hashIndex; break; }
+    }
+  } catch (error) {
+    selected = 0;
+  }
   var WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
   function pad(value) { return (value < 10 ? "0" : "") + value; }
@@ -457,14 +544,22 @@ body {
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function toDate(timestamp) { return new Date(Number(timestamp || 0) * 1000); }
-  function fmtTime(timestamp) { var d = toDate(timestamp); return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
-  function fmtDate(timestamp) { var d = toDate(timestamp); return (d.getMonth() + 1) + "月" + d.getDate() + "日"; }
-  function fmtWeekday(timestamp) { return WEEKDAYS[toDate(timestamp).getDay()]; }
-  function fmtYear(timestamp) { return toDate(timestamp).getFullYear() + "年"; }
-  function fmtFullDate(timestamp) {
-    var d = toDate(timestamp);
-    return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日 " + WEEKDAYS[d.getDay()];
+  function sessionDate(session) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String((session && session.date) || ""));
+    if (match) {
+      var parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      if (!isNaN(parsed.getTime())) { return parsed; }
+    }
+    return toDate(session && session.started_at);
   }
+  function fmtTime(timestamp) { var d = toDate(timestamp); return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function fmtDate(day) { return (day.getMonth() + 1) + "月" + day.getDate() + "日"; }
+  function fmtWeekday(day) { return WEEKDAYS[day.getDay()]; }
+  function fmtYear(day) { return day.getFullYear() + "年"; }
+  function fmtFullDate(day) {
+    return day.getFullYear() + "年" + (day.getMonth() + 1) + "月" + day.getDate() + "日 " + WEEKDAYS[day.getDay()];
+  }
+  var PIN_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>';
   function fmtDuration(seconds) {
     seconds = Math.max(0, Math.round(Number(seconds || 0)));
     var h = Math.floor(seconds / 3600);
@@ -532,6 +627,8 @@ body {
     if (!sessions.length) { container.innerHTML = ""; return; }
     container.innerHTML = sessions.map(function (session, index) {
       var summary = session.summary || {};
+      var day = sessionDate(session);
+      var venue = String(session.venue || "").trim();
       var delta = Number(summary.energy_delta || 0);
       var trend = trendInfo(delta);
       var energyKnown = hasEnergyData(summary);
@@ -547,10 +644,12 @@ body {
         chips.push('<span class="chip">未记录能量</span>');
       }
       return '<div class="session-card' + (index === selected ? " active" : "") + '" data-index="' + index + '">' +
-        '<div class="session-card-top"><div><span class="session-date">' + esc(fmtDate(session.started_at)) + '</span>' +
-        '<span class="session-weekday">' + esc(fmtWeekday(session.started_at)) + '</span></div>' +
-        '<span class="session-year">' + esc(fmtYear(session.started_at)) + "</span></div>" +
+        '<div class="session-name">' + esc(session.name || fmtDate(day)) + "</div>" +
+        '<div class="session-card-top"><div><span class="session-date">' + esc(fmtDate(day)) + '</span>' +
+        '<span class="session-weekday">' + esc(fmtWeekday(day)) + '</span></div>' +
+        '<span class="session-year">' + esc(fmtYear(day)) + "</span></div>" +
         '<div class="session-range"><span>' + esc(fmtTime(session.started_at)) + " – " + esc(fmtTime(session.ended_at)) + "</span><span>" + esc(fmtDuration(session.duration_seconds)) + "</span></div>" +
+        (venue ? '<div class="session-venue">' + PIN_ICON + "<span>" + esc(venue) + "</span></div>" : "") +
         '<div class="session-chips">' + chips.join("") + "</div>" +
         '<div class="session-spark">' + sparkline(session.tracks, "spark" + index) + "</div>" +
         "</div>";
@@ -669,6 +768,22 @@ body {
       '<span class="track-index" style="color:' + color + ';border-color:' + color + '44">' + esc(index + 1) + "</span></div>";
   }
 
+  function postSessionAction(action, session) {
+    var handlers = window.webkit && window.webkit.messageHandlers;
+    var handler = handlers && handlers.sessionAction;
+    if (!handler) { return; }
+    handler.postMessage({
+      action: action,
+      id: String(session.id || ""),
+      name: String(session.name || ""),
+      date: String(session.date || ""),
+      venue: String(session.venue || "")
+    });
+  }
+
+  var EDIT_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  var DELETE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+
   function renderDetail() {
     var container = document.getElementById("detail");
     if (!sessions.length) {
@@ -678,6 +793,9 @@ body {
     }
     var session = sessions[selected] || sessions[0];
     var summary = session.summary || {};
+    var day = sessionDate(session);
+    var sessionName = String(session.name || "").trim() || fmtDate(day);
+    var venue = String(session.venue || "").trim();
     var tracks = session.tracks || [];
     var transitions = session.transitions || [];
     var trend = trendInfo(Number(summary.energy_delta || 0));
@@ -689,13 +807,20 @@ body {
     var bpmRange = bpmKnown ? (bpmLow + "–" + bpmHigh) : "—";
     var styles = cleanStyles(summary.styles).slice(0, 3).join(" / ");
     var html = "";
-    html += '<div class="hero"><div><div class="hero-date">' + esc(fmtFullDate(session.started_at)) + "</div>" +
-      '<div class="hero-sub"><span>' + esc(fmtTime(session.started_at)) + " – " + esc(fmtTime(session.ended_at)) + "</span>" +
+    html += '<div class="hero"><div><div class="hero-date">' + esc(sessionName) + "</div>" +
+      '<div class="hero-sub"><span>' + esc(fmtFullDate(day)) + "</span>" +
+      '<span class="dot"></span><span>' + esc(fmtTime(session.started_at)) + " – " + esc(fmtTime(session.ended_at)) + "</span>" +
       '<span class="dot"></span><span>' + esc(fmtDuration(session.duration_seconds)) + "</span>" +
-      '<span class="dot"></span><span>' + esc(session.played_count) + " 首曲目</span></div></div>" +
+      '<span class="dot"></span><span>' + esc(session.played_count) + " 首曲目</span></div>" +
+      (venue ? '<div class="hero-venue">' + PIN_ICON + "<span>" + esc(venue) + "</span></div>" : "") +
+      "</div>" +
+      '<div class="hero-actions">' +
       (energyKnown
         ? '<div class="hero-badge ' + trend.cls + '"><span class="dot"></span>' + esc(trend.text) + "</div>"
-        : '<div class="hero-badge flat" style="color:var(--muted)"><span class="dot" style="background:var(--muted);box-shadow:none"></span>未记录能量</div>') + "</div>";
+        : '<div class="hero-badge flat" style="color:var(--muted)"><span class="dot" style="background:var(--muted);box-shadow:none"></span>未记录能量</div>') +
+      '<button type="button" class="hero-btn" data-action="edit" title="编辑演出名称、日期和地点">' + EDIT_ICON + "编辑</button>" +
+      '<button type="button" class="hero-btn danger" data-action="delete" title="删除这场演出">' + DELETE_ICON + "删除</button>" +
+      "</div></div>";
     html += '<div class="stat-grid">' +
       '<div class="stat-card"><div class="stat-label">曲目</div><div class="stat-value">' + esc(session.played_count) + '</div><div class="stat-hint">首歌曲</div></div>' +
       '<div class="stat-card"><div class="stat-label">接歌</div><div class="stat-value">' + esc(session.transition_count) + '</div><div class="stat-hint">次衔接</div></div>' +
@@ -736,7 +861,26 @@ body {
     });
     html += "</div>";
     container.innerHTML = html;
+    Array.prototype.forEach.call(container.querySelectorAll(".hero-btn"), function (button) {
+      button.addEventListener("click", function () {
+        postSessionAction(button.getAttribute("data-action"), session);
+      });
+    });
   }
+
+  window.selectSessionById = function (sessionId) {
+    for (var i = 0; i < sessions.length; i++) {
+      if (String(sessions[i].id || "") === String(sessionId == null ? "" : sessionId)) {
+        selected = i;
+        renderSidebar();
+        renderDetail();
+        var detail = document.getElementById("detail");
+        if (detail) { detail.scrollTop = 0; }
+        return true;
+      }
+    }
+    return false;
+  };
 
   renderTotals();
   renderSidebar();
@@ -759,9 +903,33 @@ def main() -> int:
     )
     parser.add_argument("--html-out", type=Path)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--update", metavar="SESSION_ID")
+    parser.add_argument("--delete", metavar="SESSION_ID")
+    parser.add_argument("--name", default="")
+    parser.add_argument("--date", default="")
+    parser.add_argument("--venue", default="")
     args = parser.parse_args()
     try:
-        history = build_history(limit=args.limit)
+        added: dict[str, Any] = {}
+        updated_model: dict[str, Any] | None = None
+        if args.update:
+            updated_model = update_session_meta(
+                args.update,
+                {
+                    "name": args.name,
+                    "date": args.date,
+                    "venue": args.venue,
+                },
+            )
+            added = {"action": "updated", "session_id": args.update}
+        elif args.delete:
+            updated_model = delete_session(args.delete)
+            added = {"action": "deleted", "session_id": args.delete}
+        history = (
+            build_history(updated_model, limit=args.limit)
+            if updated_model is not None
+            else build_history(limit=args.limit)
+        )
         if args.html_out:
             html_text = render_session_history_html(history)
             _write_text_atomic(args.html_out.expanduser(), html_text)
@@ -770,9 +938,18 @@ def main() -> int:
                 "path": str(args.html_out.expanduser()),
                 "sessions": len(history["sessions"]),
                 "totals": history["totals"],
+                **added,
             }
         else:
             result = history
+    except KeyError:
+        print(
+            json.dumps(
+                {"ok": False, "error": "找不到这场演出记录，可能已被删除"},
+                ensure_ascii=False,
+            )
+        )
+        return 1
     except Exception as exc:
         print(
             json.dumps(

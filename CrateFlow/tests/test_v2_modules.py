@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import io
 import json
 import shutil
 import sqlite3
 import struct
+import sys
 import tempfile
 import time as real_time
 import types
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -5835,6 +5838,63 @@ class ProfileTransferTests(unittest.TestCase):
                 profile_transfer.preview_import(newer)
 
 
+
+    def test_rebuild_model_preserves_session_meta(self) -> None:
+        sessions = [
+            {
+                "id": "meta-session",
+                "name": "跨年夜",
+                "date": "2026-12-31",
+                "venue": "上海 XX 酒吧",
+                "started_at": 1000,
+                "ended_at": 2000,
+                "tracks": [
+                    self._track("users/old/a.mp3", "A", "X", 120.0),
+                ],
+            }
+        ]
+        model = profile_transfer.rebuild_model_from_sessions(sessions)
+        saved = model["sessions"][0]
+        self.assertEqual(saved["name"], "跨年夜")
+        self.assertEqual(saved["date"], "2026-12-31")
+        self.assertEqual(saved["venue"], "上海 XX 酒吧")
+
+    def test_merge_sessions_fills_missing_meta(self) -> None:
+        resolver = profile_transfer.IdentityResolver(
+            [
+                {
+                    "portable_id": "users/old/a.mp3",
+                    "file_name": "a.mp3",
+                    "name": "A",
+                    "artist": "X",
+                }
+            ]
+        )
+        base = {
+            "id": "s1",
+            "started_at": 1000,
+            "ended_at": 2000,
+            "tracks": [self._track("users/old/a.mp3", "A", "X", 120.0)],
+        }
+        stats = {"sessions_added": 0, "sessions_updated": 0}
+        merged = profile_transfer._merge_sessions(
+            [dict(base)],
+            [
+                {
+                    **base,
+                    "name": "跨年夜",
+                    "date": "2026-12-31",
+                    "venue": "上海",
+                }
+            ],
+            resolver,
+            stats,
+        )
+        self.assertEqual(merged[0]["name"], "跨年夜")
+        self.assertEqual(merged[0]["date"], "2026-12-31")
+        self.assertEqual(merged[0]["venue"], "上海")
+        self.assertEqual(stats["sessions_updated"], 1)
+
 class PreflightCheckTests(unittest.TestCase):
     def test_report_flags_missing_bpm_energy_and_crate_issues(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ncm-preflight-") as temp:
@@ -5929,6 +5989,102 @@ class PreflightCheckTests(unittest.TestCase):
             self.assertEqual(report["items"][0]["id"], "serato_library")
 
 
+    def test_stop_session_records_event_metadata(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-dj-meta-") as temp:
+            root = Path(temp).resolve()
+            state_path = root / "state.json"
+            model_path = root / "model.json"
+            dj_session.start_session(
+                now=1798376091, path=state_path, session_id="set-meta"
+            )
+            state = dj_session.load_active_state(state_path)
+            state["tracks"] = [
+                {
+                    "identity": "a",
+                    "title": "Track A",
+                    "artist": "Artist",
+                    "bpm": 120.0,
+                    "energy": 0.5,
+                    "style": "trap",
+                    "played_at": 1798376100,
+                }
+            ]
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            stopped = dj_session.stop_session(
+                now=1798376200,
+                state_path=state_path,
+                model_path=model_path,
+                master_db=root / "missing.sqlite",
+                meta={
+                    "name": "  跨年夜  ",
+                    "date": "2026-12-31",
+                    "venue": " 上海 XX 酒吧 ",
+                },
+            )
+            self.assertTrue(stopped["ok"])
+            expected = {
+                "name": "跨年夜",
+                "date": "2026-12-31",
+                "venue": "上海 XX 酒吧",
+            }
+            self.assertEqual(stopped["last_session_meta"], expected)
+            model = dj_session.load_model(model_path)
+            saved = model["sessions"][0]
+            self.assertEqual(saved["name"], expected["name"])
+            self.assertEqual(saved["date"], expected["date"])
+            self.assertEqual(saved["venue"], expected["venue"])
+
+    def test_stop_session_falls_back_to_suggested_meta(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-dj-meta-") as temp:
+            root = Path(temp).resolve()
+            state_path = root / "state.json"
+            model_path = root / "model.json"
+            started_at = 1798376091
+            local = real_time.localtime(started_at)
+            expected = {
+                "name": f"{local.tm_mon}月{local.tm_mday}日 演出",
+                "date": real_time.strftime("%Y-%m-%d", local),
+                "venue": "",
+            }
+            for index, meta in enumerate(
+                (
+                    None,
+                    {"name": "   ", "date": "bad-date", "venue": "  "},
+                )
+            ):
+                session_id = f"set-default-{index}"
+                dj_session.start_session(
+                    now=started_at, path=state_path, session_id=session_id
+                )
+                state = dj_session.load_active_state(state_path)
+                state["tracks"] = [
+                    {
+                        "identity": f"song-{index}",
+                        "title": "Track",
+                        "artist": "Artist",
+                        "bpm": 120.0,
+                        "energy": 0.5,
+                        "style": "trap",
+                        "played_at": started_at + 10,
+                    }
+                ]
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                stopped = dj_session.stop_session(
+                    now=started_at + 100,
+                    state_path=state_path,
+                    model_path=model_path,
+                    master_db=root / "missing.sqlite",
+                    meta=meta,
+                )
+                self.assertEqual(stopped["last_session_meta"], expected)
+            model = dj_session.load_model(model_path)
+            self.assertEqual(len(model["sessions"]), 2)
+            for saved in model["sessions"]:
+                self.assertEqual(saved["name"], expected["name"])
+                self.assertEqual(saved["date"], expected["date"])
+                self.assertEqual(saved["venue"], "")
+
+
 class SessionHistoryTests(unittest.TestCase):
     def _model(self) -> dict:
         return {
@@ -5968,6 +6124,9 @@ class SessionHistoryTests(unittest.TestCase):
                 },
                 {
                     "id": "newer",
+                    "name": "跨年夜",
+                    "date": "2026-12-31",
+                    "venue": "上海 XX 酒吧",
                     "started_at": 3000,
                     "ended_at": 3600,
                     "tracks": [
@@ -6066,6 +6225,137 @@ class SessionHistoryTests(unittest.TestCase):
         self.assertNotIn("</script><script>x", html)
         self.assertEqual(html.count("</script>"), 2)
         self.assertIn("演出历史", html)
+        self.assertIn('data-action="edit"', html)
+        self.assertIn('data-action="delete"', html)
+        self.assertIn("sessionAction", html)
+
+    def test_update_and_delete_session_functions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-history-edit-") as temp:
+            root = Path(temp).resolve()
+            model_path = root / "model.json"
+            dj_session._save_model(model_path, self._model())
+            updated = session_history.update_session_meta(
+                "older",
+                {
+                    "name": "圣诞夜",
+                    "date": "2026-12-24",
+                    "venue": "杭州 XX Livehouse",
+                },
+                model_path=model_path,
+            )
+            self.assertEqual(updated["revision"], 1)
+            saved = {
+                item["id"]: item
+                for item in dj_session.load_model(model_path)["sessions"]
+            }
+            self.assertEqual(saved["older"]["name"], "圣诞夜")
+            self.assertEqual(saved["older"]["date"], "2026-12-24")
+            self.assertEqual(saved["older"]["venue"], "杭州 XX Livehouse")
+            self.assertEqual(saved["newer"]["name"], "跨年夜")
+            with self.assertRaises(KeyError):
+                session_history.update_session_meta(
+                    "missing", {"name": "x"}, model_path=model_path
+                )
+
+            remaining = session_history.delete_session(
+                "newer", model_path=model_path
+            )
+            self.assertEqual(
+                [item["id"] for item in remaining["sessions"]], ["older"]
+            )
+            self.assertEqual(remaining["session_count"], 1)
+            self.assertEqual(remaining["transition_count"], 1)
+            self.assertEqual(remaining["sessions"][0]["name"], "圣诞夜")
+            reloaded = dj_session.load_model(model_path)
+            self.assertEqual(
+                [item["id"] for item in reloaded["sessions"]], ["older"]
+            )
+            self.assertNotIn("newer", reloaded["completed_sessions"])
+            with self.assertRaises(KeyError):
+                session_history.delete_session("missing", model_path=model_path)
+
+    def test_cli_update_and_delete_with_html(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ncm-history-cli-") as temp:
+            root = Path(temp).resolve()
+            model_path = root / "model.json"
+            html_path = root / "history.html"
+            dj_session._save_model(model_path, self._model())
+            with patch.object(config, "DJ_SET_MODEL_FILE", model_path):
+                output = io.StringIO()
+                with patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "session_history.py",
+                        "--update",
+                        "older",
+                        "--name",
+                        "圣诞夜",
+                        "--date",
+                        "2026-12-24",
+                        "--venue",
+                        "杭州",
+                        "--html-out",
+                        str(html_path),
+                    ],
+                ), redirect_stdout(output):
+                    code = session_history.main()
+                updated = json.loads(output.getvalue())
+                self.assertEqual(code, 0)
+                self.assertTrue(updated["ok"])
+                self.assertEqual(updated["action"], "updated")
+                self.assertEqual(updated["session_id"], "older")
+                self.assertTrue(html_path.is_file())
+                html = html_path.read_text(encoding="utf-8")
+                self.assertIn("圣诞夜", html)
+
+                output = io.StringIO()
+                with patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "session_history.py",
+                        "--delete",
+                        "newer",
+                        "--html-out",
+                        str(html_path),
+                    ],
+                ), redirect_stdout(output):
+                    code = session_history.main()
+                deleted = json.loads(output.getvalue())
+                self.assertEqual(code, 0)
+                self.assertTrue(deleted["ok"])
+                self.assertEqual(deleted["action"], "deleted")
+                self.assertEqual(deleted["sessions"], 1)
+                self.assertNotIn("跨年夜", html_path.read_text(encoding="utf-8"))
+
+                output = io.StringIO()
+                with patch.object(
+                    sys,
+                    "argv",
+                    ["session_history.py", "--delete", "missing"],
+                ), redirect_stdout(output):
+                    code = session_history.main()
+                missing = json.loads(output.getvalue())
+                self.assertEqual(code, 1)
+                self.assertFalse(missing["ok"])
+
+    def test_session_meta_fields_with_fallback(self) -> None:
+        history = session_history.build_history(
+            self._model(), include_covers=False
+        )
+        newer, older = history["sessions"]
+        self.assertEqual(newer["name"], "跨年夜")
+        self.assertEqual(newer["date"], "2026-12-31")
+        self.assertEqual(newer["venue"], "上海 XX 酒吧")
+        local = real_time.localtime(1000)
+        self.assertEqual(
+            older["name"], f"{local.tm_mon}月{local.tm_mday}日 演出"
+        )
+        self.assertEqual(
+            older["date"], real_time.strftime("%Y-%m-%d", local)
+        )
+        self.assertEqual(older["venue"], "")
 
     def test_covers_resolved_from_track_identity(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ncm-history-cover-") as temp:

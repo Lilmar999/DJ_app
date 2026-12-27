@@ -22,6 +22,7 @@ MAX_SESSIONS = 100
 MAX_COMPLETED_SESSIONS = 500
 MAX_PAIR_COUNTS = 5000
 LOCATION_URI_RE = re.compile(r"^(.+)/_Serato_/Library/location\.sqlite$")
+EVENT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _MODEL_CACHE: dict[
     str,
@@ -640,10 +641,36 @@ def _increment(counter: dict[str, int], key: str) -> None:
     counter[key] = int(counter.get(key) or 0) + 1
 
 
+def _default_session_meta(started_at: int, ended_at: int = 0) -> dict[str, str]:
+    stamp = int(started_at or ended_at or time.time())
+    local = time.localtime(stamp)
+    return {
+        "name": f"{local.tm_mon}月{local.tm_mday}日 演出",
+        "date": time.strftime("%Y-%m-%d", local),
+        "venue": "",
+    }
+
+
+def _normalize_session_meta(
+    meta: dict[str, Any] | None,
+    started_at: int,
+    ended_at: int = 0,
+) -> dict[str, str]:
+    defaults = _default_session_meta(started_at, ended_at)
+    source = meta if isinstance(meta, dict) else {}
+    name = str(source.get("name") or "").strip()[:80] or defaults["name"]
+    event_date = str(source.get("date") or "").strip()
+    if not EVENT_DATE_RE.match(event_date):
+        event_date = defaults["date"]
+    venue = str(source.get("venue") or "").strip()[:120]
+    return {"name": name, "date": event_date, "venue": venue}
+
+
 def _record_completed_session(
     model: dict[str, Any],
     state: dict[str, Any],
     ended_at: int,
+    meta: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     session_id = str(state.get("session_id") or "")
     completed = [str(item) for item in model.get("completed_sessions") or []]
@@ -734,9 +761,17 @@ def _record_completed_session(
             int(state.get("started_at") or 0),
             int(ended_at),
         )
+        session_meta = _normalize_session_meta(
+            meta,
+            int(state.get("started_at") or 0),
+            int(ended_at),
+        )
         sessions.append(
             {
                 "id": session_id,
+                "name": session_meta["name"],
+                "date": session_meta["date"],
+                "venue": session_meta["venue"],
                 "started_at": int(state.get("started_at") or 0),
                 "ended_at": int(ended_at),
                 "played_count": len(tracks),
@@ -774,6 +809,7 @@ def stop_session(
     master_db: Path | None = None,
     energy_cache: energy.EnergyCache | None = None,
     library_by_identity: dict[str, dict[str, Any]] | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state_target = state_path or config.DJ_SET_STATE_FILE
     model_target = model_path or config.DJ_SET_MODEL_FILE
@@ -800,10 +836,16 @@ def stop_session(
                 conn.close()
         except sqlite3.Error:
             pass
+    session_meta = _normalize_session_meta(
+        meta,
+        int(state.get("started_at") or 0),
+        ended_at,
+    )
     updated_model, transition_count = _record_completed_session(
         model,
         state,
         ended_at,
+        meta=session_meta,
     )
     if updated_model is not model:
         _save_model(model_target, updated_model)
@@ -824,6 +866,7 @@ def stop_session(
             "already_stopped": False,
             "last_session_transition_count": int(transition_count),
             "last_session_summary": _last_session_summary(model),
+            "last_session_meta": session_meta,
         }
     )
     return result
@@ -978,6 +1021,9 @@ def main() -> int:
         description="Track and learn DJ set playback history."
     )
     parser.add_argument("action", choices=("start", "stop", "status"))
+    parser.add_argument("--name", default="")
+    parser.add_argument("--date", default="")
+    parser.add_argument("--venue", default="")
     args = parser.parse_args()
     energy_cache = energy.EnergyCache()
     if args.action == "start":
@@ -997,7 +1043,14 @@ def main() -> int:
                 pass
         payload = _cli_status(state, load_model())
     elif args.action == "stop":
-        payload = stop_session(energy_cache=energy_cache)
+        payload = stop_session(
+            energy_cache=energy_cache,
+            meta={
+                "name": args.name,
+                "date": args.date,
+                "venue": args.venue,
+            },
+        )
     else:
         payload = _cli_status(
             load_active_state(),
